@@ -6,8 +6,16 @@
 #   ./Scripts/build-app.sh          # Build release app
 #   ./Scripts/build-app.sh --dmg    # Build release app + create DMG
 #
+# Builds a universal (arm64 + x86_64) binary when the toolchain can (Xcode's can),
+# otherwise one for this Mac. Signs ad hoc, or with $CODESIGN_IDENTITY if set.
+#
 
-set -e
+set -euo pipefail
+
+case "${1:-}" in
+    ""|--dmg) ;;
+    *) echo "Usage: $0 [--dmg]" >&2; exit 2 ;;
+esac
 
 # Configuration
 APP_NAME="PairSync"
@@ -19,7 +27,6 @@ MIN_MACOS="14.0"
 # Directories
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-BUILD_DIR="$PROJECT_DIR/.build/release"
 OUTPUT_DIR="$PROJECT_DIR/dist"
 APP_BUNDLE="$OUTPUT_DIR/$APP_NAME.app"
 
@@ -35,14 +42,20 @@ echo ""
 # Step 1: Build release binary
 echo -e "${BLUE}[1/4] Compiling Swift code (release)...${NC}"
 cd "$PROJECT_DIR"
-swift build -c release
+ARCH_FLAGS="--arch arm64 --arch x86_64"
+if ! swift build -c release $ARCH_FLAGS; then
+    echo -e "${BLUE}  ⚠ Universal build unavailable (needs Xcode); building for this Mac only${NC}"
+    ARCH_FLAGS=""
+    swift build -c release
+fi
+BUILD_DIR="$(swift build -c release $ARCH_FLAGS --show-bin-path)"
 
 if [ ! -f "$BUILD_DIR/$APP_NAME" ]; then
     echo -e "${RED}❌ Build failed: Binary not found${NC}"
     exit 1
 fi
 
-echo -e "${GREEN}✓ Binary compiled successfully${NC}"
+echo -e "${GREEN}✓ Binary compiled successfully ($(lipo -archs "$BUILD_DIR/$APP_NAME"))${NC}"
 
 # Step 2: Create app bundle structure
 echo -e "${BLUE}[2/4] Creating app bundle...${NC}"
@@ -76,8 +89,6 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
     <string>$VERSION</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
-    <key>CFBundleSignature</key>
-    <string>????</string>
     <key>LSMinimumSystemVersion</key>
     <string>$MIN_MACOS</string>
     <key>NSHighResolutionCapable</key>
@@ -107,8 +118,9 @@ else
     echo -e "${BLUE}  ⚠ No icon found at Resources/AppIcon.icns (using default)${NC}"
 fi
 
-# Create PkgInfo
-echo -n "APPL????" > "$APP_BUNDLE/Contents/PkgInfo"
+# Sign the whole bundle so Info.plist and resources are sealed with the binary
+codesign --force --sign "${CODESIGN_IDENTITY:--}" "$APP_BUNDLE"
+echo -e "${GREEN}✓ Signed (${CODESIGN_IDENTITY:-ad hoc})${NC}"
 
 echo ""
 echo -e "${GREEN}✅ $APP_NAME.app created successfully!${NC}"
@@ -119,7 +131,7 @@ APP_SIZE=$(du -sh "$APP_BUNDLE" | cut -f1)
 echo -e "   Size: $APP_SIZE"
 
 # Optional: Create DMG
-if [ "$1" == "--dmg" ]; then
+if [ "${1:-}" == "--dmg" ]; then
     echo ""
     echo -e "${BLUE}📦 Creating DMG...${NC}"
 
@@ -157,6 +169,6 @@ echo ""
 echo -e "${BLUE}📋 Next steps:${NC}"
 echo "   • Test: open \"$APP_BUNDLE\""
 echo "   • Install: cp -R \"$APP_BUNDLE\" /Applications/"
-if [ "$1" != "--dmg" ]; then
+if [ "${1:-}" != "--dmg" ]; then
     echo "   • Create DMG: $0 --dmg"
 fi
