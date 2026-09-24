@@ -13,7 +13,7 @@ A beautiful dual-pane file synchronization app for macOS, built with SwiftUI.
 - **Selective Sync**: Select specific files/folders or sync entire directories
 - **Safety Confirmation**: Warns before syncing entire directories
 - **Two Sync Modes**:
-  - **Force**: `rsync -haz --info=name,del --delete --force-delete` (mirror, deletes extras)
+  - **Force**: `rsync -haz --info=name,del --delete --force` (mirror, deletes extras)
   - **Slurp**: `rsync -haz --info=name` (copy only, preserves destination)
 - **Bidirectional**: Sync left→right or right←left
 - **Light/Dark Theme**: Toggle with sun/moon button, persists across sessions

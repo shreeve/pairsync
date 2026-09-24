@@ -78,7 +78,7 @@ struct SettingsSheet: View {
                     // Sync Modes Info
                     SettingsSection(title: "Sync Modes", icon: "info.circle") {
                         VStack(alignment: .leading, spacing: 14) {
-                            ModeInfo(mode: .force, cmd: "rsync -haz --info=name,del --delete --force-delete")
+                            ModeInfo(mode: .force, cmd: "rsync -haz --info=name,del --delete --force")
                             Divider().background(theme.border1)
                             ModeInfo(mode: .slurp, cmd: "rsync -haz --info=name")
                         }

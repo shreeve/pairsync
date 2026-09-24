@@ -23,7 +23,7 @@ enum SyncMode: String, CaseIterable {
 
     var rsyncFlags: [String] {
         switch self {
-        case .force: return ["-haz", "--info=name,del", "--delete", "--force-delete"]
+        case .force: return ["-haz", "--info=name,del", "--delete", "--force"]
         case .slurp: return ["-haz", "--info=name"]
         }
     }
