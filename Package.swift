@@ -10,6 +10,11 @@ let package = Package(
         .executableTarget(
             name: "PairSync",
             path: "Sources"
+        ),
+        .testTarget(
+            name: "PairSyncTests",
+            dependencies: ["PairSync"],
+            path: "Tests"
         )
     ]
 )

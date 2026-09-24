@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 // MARK: - SyncMode
 
@@ -27,198 +26,196 @@ enum SyncMode: String, CaseIterable {
         case .slurp: return ["-haz", "--info=name"]
         }
     }
+
+    var command: String { (["rsync"] + rsyncFlags).joined(separator: " ") }
 }
 
 enum SyncDirection {
     case leftToRight, rightToLeft
+
+    var arrow: String { self == .leftToRight ? "→" : "←" }
 }
 
-struct SyncLog: Identifiable {
-    let id = UUID()
-    let timestamp: Date
-    let message: String
-    let isError: Bool
+// MARK: - rsync arguments
 
-    var formattedTime: String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f.string(from: timestamp)
+/// A folder on this Mac (`host == nil`) or on a remote host.
+struct SyncEndpoint {
+    var host: RemoteHost?
+    var dir: String
+
+    /// `path` as rsync names it: `host:path` when remote.
+    func rsyncPath(_ path: String) -> String { host.map { "\($0.name):\(path)" } ?? path }
+}
+
+/// rsync arguments that copy `items` (paths inside `source.dir`) into `destination.dir`,
+/// or the whole folder's contents when `items` is empty. Throws a user-facing error for
+/// requests rsync can't do and for local folders that overlap harmfully: copying a folder
+/// into itself, or Force into a parent, whose --delete would remove the source.
+func rsyncArguments(mode: SyncMode, from source: SyncEndpoint, items: [String],
+                    to destination: SyncEndpoint, dryRun: Bool = false) throws -> [String] {
+    if source.host != nil && destination.host != nil {
+        throw UserError("rsync can't copy between two remote hosts. Switch one pane to a local folder.")
     }
+    if source.host == nil && destination.host == nil {
+        let src = resolved(source.dir), dest = resolved(destination.dir)
+        if items.isEmpty {
+            if isWithin(dest, src) {
+                throw UserError("The destination is the source folder or inside it, so syncing would copy the folder into itself.")
+            }
+            if mode == .force && isWithin(src, dest) {
+                throw UserError("The source folder is inside the destination, so Force would delete it along with everything else not in the source.")
+            }
+        } else if src == dest {
+            throw UserError("The source and destination are the same folder.")
+        } else if let item = items.first(where: { isWithin(dest, resolved($0)) }) {
+            throw UserError("Can't copy \"\((item as NSString).lastPathComponent)\" into itself.")
+        }
+    }
+
+    var arguments = mode.rsyncFlags
+    if dryRun { arguments.append("--dry-run") }
+    if let host = source.host ?? destination.host {
+        arguments += ["-e", SSH.rsh]
+        if let rsync = host.rsyncPath { arguments.append("--rsync-path=\(rsync)") }
+    }
+    // A trailing slash copies a folder's contents; none copies the item itself.
+    let sources = items.isEmpty ? [withSlash(source.dir)] : items
+    return arguments + sources.map(source.rsyncPath) + [destination.rsyncPath(withSlash(destination.dir))]
+}
+
+/// rsync 3.x from Homebrew or MacPorts. The system's /usr/bin/rsync (openrsync, or 2.6.9
+/// before macOS 15) lacks --info, so it is only a last resort.
+let rsyncTool = ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync", "/opt/local/bin/rsync"]
+    .first(where: FileManager.default.isExecutableFile) ?? "/usr/bin/rsync"
+
+private func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+private func withSlash(_ path: String) -> String { path.hasSuffix("/") ? path : path + "/" }
+private func isWithin(_ path: String, _ dir: String) -> Bool {
+    path == dir || path.hasPrefix(withSlash(dir))
 }
 
 // MARK: - SyncManager
 
+struct SyncLog: Identifiable {
+    let id = UUID()
+    let time: String
+    let message: String
+    let isError: Bool
+}
+
+/// Runs one rsync at a time and keeps its log.
 @MainActor
-class SyncManager: ObservableObject {
-    @Published var leftSyncPath: String = ""      // Can be local path or user@host:/path
-    @Published var rightSyncPath: String = ""     // Can be local path or user@host:/path
-    @Published var selectedFilePaths: [String] = []  // Selected file paths (can include remote prefix)
-    @Published var isSyncing = false
-    @Published var syncProgress = ""
-    @Published var syncLogs: [SyncLog] = []
+final class SyncManager: ObservableObject {
+    @Published private(set) var isSyncing = false
+    @Published private(set) var progress = ""
+    @Published private(set) var logs: [SyncLog] = []
     @Published var showingLog = false
-    @Published var lastSyncDirection: SyncDirection?  // Track direction for refresh
-    var remoteRsyncPath: String?  // Path to rsync on remote machine
 
-    private var syncTask: Process?
+    private var process: Process?
+    private var cancelled = false
 
-    func sync(mode: SyncMode, direction: SyncDirection) {
+    /// Keeps a huge transfer from growing the log (and every redraw) without bound.
+    private static let maxLogLines = 10_000
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    /// Runs rsync, streaming its output into the log. `onSuccess` runs after a clean exit.
+    func run(_ arguments: [String], title: String, onSuccess: @escaping () -> Void) {
         guard !isSyncing else { return }
+        showingLog = true
+        log("───")
+        log(title)
+        log("$ " + ([rsyncTool] + arguments).map(shellWord).joined(separator: " "))
+        if rsyncTool == "/usr/bin/rsync" {
+            log("rsync 3 not found; these options need it: brew install rsync", isError: true)
+        }
 
-        // Track direction for post-sync refresh
-        lastSyncDirection = direction
-
-        // If specific files are selected, sync them individually
-        if !selectedFilePaths.isEmpty {
-            addLog("Syncing \(selectedFilePaths.count) selected item(s)")
-            syncSelectedFiles(mode: mode, direction: direction)
+        _ = childProcessSetup
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: rsyncTool)
+        process.arguments = arguments
+        let out = Pipe(), err = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = out
+        process.standardError = err
+        let exit = process.exitStatus()
+        do {
+            try process.run()
+        } catch {
+            log("Couldn't start rsync: \(error.localizedDescription)", isError: true)
             return
         }
-
-        addLog("No files selected - syncing entire directory")
-
-        // Otherwise sync the entire directory
-        let source: String
-        let destination: String
-
-        if direction == .leftToRight {
-            guard !leftSyncPath.isEmpty else { addLog("No source selected", isError: true); return }
-            guard !rightSyncPath.isEmpty else { addLog("No destination selected", isError: true); return }
-            source = leftSyncPath.hasSuffix("/") ? leftSyncPath : leftSyncPath + "/"
-            destination = rightSyncPath.hasSuffix("/") ? rightSyncPath : rightSyncPath + "/"
-        } else {
-            guard !rightSyncPath.isEmpty else { addLog("No source selected", isError: true); return }
-            guard !leftSyncPath.isEmpty else { addLog("No destination selected", isError: true); return }
-            source = rightSyncPath.hasSuffix("/") ? rightSyncPath : rightSyncPath + "/"
-            destination = leftSyncPath.hasSuffix("/") ? leftSyncPath : leftSyncPath + "/"
-        }
-
-        executeRsync(sources: [source], destination: destination, mode: mode)
-    }
-
-    private func syncSelectedFiles(mode: SyncMode, direction: SyncDirection) {
-        let destination: String
-
-        if direction == .leftToRight {
-            guard !rightSyncPath.isEmpty else { addLog("No destination selected", isError: true); return }
-            destination = rightSyncPath.hasSuffix("/") ? rightSyncPath : rightSyncPath + "/"
-        } else {
-            guard !leftSyncPath.isEmpty else { addLog("No destination selected", isError: true); return }
-            destination = leftSyncPath.hasSuffix("/") ? leftSyncPath : leftSyncPath + "/"
-        }
-
-        // For selected items, do NOT add trailing slash - we want to sync the item itself
-        // (trailing slash would sync the contents, not the folder)
-        executeRsync(sources: selectedFilePaths, destination: destination, mode: mode)
-    }
-
-    private func executeRsync(sources: [String], destination: String, mode: SyncMode) {
+        self.process = process
         isSyncing = true
-        syncProgress = "Starting \(mode.rawValue) sync..."
-        showingLog = true
+        cancelled = false
+        progress = title
 
-        addLog("Starting \(mode.rawValue) sync")
-        if sources.count == 1 {
-            addLog("Source: \(sources[0])")
-        } else {
-            addLog("Sources: \(sources.count) items")
-            for src in sources {
-                addLog("  • \(URL(fileURLWithPath: src).lastPathComponent)")
-            }
+        Task {
+            async let stdout: Void = stream(out, isError: false)
+            async let stderr: Void = stream(err, isError: true)
+            _ = await (stdout, stderr)
+            finish(status: await exit.value, onSuccess: onSuccess)
         }
-        addLog("Destination: \(destination)")
-        addLog("───")
-
-        let process = Process()
-        // Prefer Homebrew rsync (full-featured) over macOS openrsync
-        // Check both Apple Silicon (/opt/homebrew) and Intel (/usr/local) paths
-        let rsyncPath: String
-        if FileManager.default.fileExists(atPath: "/opt/homebrew/bin/rsync") {
-            rsyncPath = "/opt/homebrew/bin/rsync"
-        } else if FileManager.default.fileExists(atPath: "/usr/local/bin/rsync") {
-            rsyncPath = "/usr/local/bin/rsync"
-        } else {
-            rsyncPath = "/usr/bin/rsync"
-        }
-        process.executableURL = URL(fileURLWithPath: rsyncPath)
-
-        // Check if this is a remote sync (source or destination contains @)
-        let isRemoteSync = sources.contains { $0.contains("@") } || destination.contains("@")
-
-        var arguments = mode.rsyncFlags
-        if isRemoteSync, let remotePath = remoteRsyncPath {
-            arguments.append("--rsync-path=\(remotePath)")
-            addLog("Using local: \(rsyncPath)")
-            addLog("Using remote: \(remotePath)")
-        } else {
-            addLog("Using: \(rsyncPath)")
-        }
-        arguments.append(contentsOf: sources)
-        arguments.append(destination)
-
-        process.arguments = arguments
-
-        let pipe = Pipe()
-        let errorPipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = errorPipe
-
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if let output = String(data: data, encoding: .utf8), !output.isEmpty {
-                Task { @MainActor in
-                    for line in output.components(separatedBy: .newlines) where !line.isEmpty {
-                        self?.addLog(line)
-                        self?.syncProgress = line
-                    }
-                }
-            }
-        }
-
-        errorPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if let output = String(data: data, encoding: .utf8), !output.isEmpty {
-                Task { @MainActor in
-                    for line in output.components(separatedBy: .newlines) where !line.isEmpty {
-                        self?.addLog(line, isError: true)
-                    }
-                }
-            }
-        }
-
-        process.terminationHandler = { [weak self] proc in
-            Task { @MainActor in
-                self?.isSyncing = false
-                pipe.fileHandleForReading.readabilityHandler = nil
-                errorPipe.fileHandleForReading.readabilityHandler = nil
-
-                self?.addLog("───")
-                if proc.terminationStatus == 0 {
-                    self?.addLog("✓ Sync completed successfully")
-                    self?.syncProgress = "Sync completed"
-                    // Notify to refresh destination pane
-                    NotificationCenter.default.post(name: .syncCompleted, object: self?.lastSyncDirection)
-                } else {
-                    self?.addLog("✗ Sync failed (exit: \(proc.terminationStatus))", isError: true)
-                    self?.syncProgress = "Sync failed"
-                }
-            }
-        }
-
-        syncTask = process
-        do { try process.run() }
-        catch { isSyncing = false; addLog("Failed: \(error)", isError: true) }
     }
 
-    func cancelSync() {
-        syncTask?.terminate()
+    func cancel() {
+        cancelled = true
+        process?.terminate()
+    }
+
+    func clearLogs() { logs.removeAll() }
+
+    func log(_ message: String, isError: Bool = false) {
+        logs.append(SyncLog(time: Self.clock.string(from: Date()), message: message, isError: isError))
+        if logs.count > Self.maxLogLines { logs.removeFirst(Self.maxLogLines / 10) }
+    }
+
+    /// Logs `pipe` until EOF. A background thread reads it (FileHandle.bytes stalls once a
+    /// pipe fills) and delivers complete lines in batches, split before decoding so a
+    /// multi-byte character is never cut in half.
+    private func stream(_ pipe: Pipe, isError: Bool) async {
+        let batches = AsyncStream<[String]> { batches in
+            DispatchQueue.global().async {
+                let handle = pipe.fileHandleForReading
+                var pending = Data()
+                while case let chunk = handle.availableData, !chunk.isEmpty {
+                    pending.append(chunk)
+                    guard let end = pending.lastIndex(of: UInt8(ascii: "\n")) else { continue }
+                    batches.yield(String(decoding: pending[..<end], as: UTF8.self).components(separatedBy: "\n"))
+                    pending.removeSubrange(...end)
+                }
+                if !pending.isEmpty { batches.yield([String(decoding: pending, as: UTF8.self)]) }
+                batches.finish()
+            }
+        }
+        for await lines in batches {
+            for line in lines where !line.isEmpty { log(line, isError: isError) }
+            if !isError, let last = lines.last(where: { !$0.isEmpty }) { progress = last }
+        }
+    }
+
+    private func finish(status: Int32, onSuccess: () -> Void) {
+        process = nil
         isSyncing = false
-        addLog("Sync cancelled", isError: true)
+        if cancelled {
+            log("✗ Sync cancelled", isError: true)
+            progress = "Sync cancelled"
+        } else if status == 0 {
+            log("✓ Sync completed successfully")
+            progress = "Sync completed"
+            onSuccess()
+        } else {
+            log("✗ Sync failed (exit: \(status))", isError: true)
+            progress = "Sync failed"
+        }
     }
+}
 
-    func clearLogs() { syncLogs.removeAll() }
-
-    func addLog(_ message: String, isError: Bool = false) {
-        syncLogs.append(SyncLog(timestamp: Date(), message: message, isError: isError))
-    }
+/// Quotes `s` for a shell only when needed, so logged commands can be pasted into Terminal.
+private func shellWord(_ s: String) -> String {
+    s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_./:=@,+%".contains($0)) } ? s : shellQuote(s)
 }

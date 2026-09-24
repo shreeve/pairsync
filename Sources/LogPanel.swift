@@ -22,13 +22,13 @@ struct LogPanel: View {
                 if syncManager.isSyncing {
                     HStack(spacing: 5) {
                         ProgressView().scaleEffect(0.45).tint(.cyan)
-                        Text(syncManager.syncProgress)
+                        Text(syncManager.progress)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(.cyan)
                             .lineLimit(1)
                     }
 
-                    Button { syncManager.cancelSync() } label: {
+                    Button { syncManager.cancel() } label: {
                         Text("Cancel")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundColor(.red)
@@ -63,15 +63,15 @@ struct LogPanel: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(syncManager.syncLogs) { log in
+                        ForEach(syncManager.logs) { log in
                             LogLine(log: log).id(log.id)
                         }
                     }
                     .padding(10)
                 }
-                .onChange(of: syncManager.syncLogs.count) {
-                    if let last = syncManager.syncLogs.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                .onChange(of: syncManager.logs.last?.id) {
+                    if let last = syncManager.logs.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
             }
@@ -88,7 +88,7 @@ struct LogLine: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(log.formattedTime)
+            Text(log.time)
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundColor(theme.textMuted.opacity(0.5))
                 .frame(width: 55, alignment: .leading)

@@ -4,6 +4,7 @@ import SwiftUI
 struct PairSyncApp: App {
     @StateObject private var syncManager = SyncManager()
     @StateObject private var theme = ThemeManager()
+    @AppStorage("showHidden") private var showHidden = false
 
     var body: some Scene {
         WindowGroup {
@@ -16,65 +17,47 @@ struct PairSyncApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
 
-            CommandMenu("Selection") {
-                Button("Select All - Left Pane") {
-                    NotificationCenter.default.post(name: .selectAllLeft, object: nil)
-                }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
-
-                Button("Select All - Right Pane") {
-                    NotificationCenter.default.post(name: .selectAllRight, object: nil)
-                }
-                .keyboardShortcut("a", modifiers: [.command, .option])
-
+            CommandGroup(before: .toolbar) {
+                Toggle("Show Hidden Files", isOn: $showHidden)
+                    .keyboardShortcut(".", modifiers: [.command, .shift])
                 Divider()
+            }
 
-                Button("Deselect All - Left Pane") {
-                    NotificationCenter.default.post(name: .deselectAllLeft, object: nil)
-                }
-                .keyboardShortcut("d", modifiers: [.command, .shift])
-
-                Button("Deselect All - Right Pane") {
-                    NotificationCenter.default.post(name: .deselectAllRight, object: nil)
-                }
-                .keyboardShortcut("d", modifiers: [.command, .option])
+            CommandMenu("Selection") {
+                command("Select All - Left Pane", .selectAll, Side.left, "a", .shift)
+                command("Select All - Right Pane", .selectAll, Side.right, "a", .option)
+                Divider()
+                command("Deselect All - Left Pane", .selectNone, Side.left, "d", .shift)
+                command("Deselect All - Right Pane", .selectNone, Side.right, "d", .option)
             }
 
             CommandMenu("Sync") {
-                Button("Force Sync →") {
-                    NotificationCenter.default.post(name: .forceSync, object: nil)
-                }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
-
-                Button("Slurp Sync →") {
-                    NotificationCenter.default.post(name: .slurpSync, object: nil)
-                }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-
+                command("Force Sync →", .syncRequested, SyncRequest(mode: .force, direction: .leftToRight), "f", .shift)
+                command("Slurp Sync →", .syncRequested, SyncRequest(mode: .slurp, direction: .leftToRight), "s", .shift)
                 Divider()
-
-                Button("← Force Sync") {
-                    NotificationCenter.default.post(name: .forceSyncReverse, object: nil)
-                }
-                .keyboardShortcut("f", modifiers: [.command, .option])
-
-                Button("← Slurp Sync") {
-                    NotificationCenter.default.post(name: .slurpSyncReverse, object: nil)
-                }
-                .keyboardShortcut("s", modifiers: [.command, .option])
+                command("← Force Sync", .syncRequested, SyncRequest(mode: .force, direction: .rightToLeft), "f", .option)
+                command("← Slurp Sync", .syncRequested, SyncRequest(mode: .slurp, direction: .rightToLeft), "s", .option)
             }
         }
     }
+
+    private func command(_ title: String, _ name: Notification.Name, _ object: Any,
+                         _ key: KeyEquivalent, _ modifier: EventModifiers) -> some View {
+        Button(title) { NotificationCenter.default.post(name: name, object: object) }
+            .keyboardShortcut(key, modifiers: [.command, modifier])
+    }
 }
 
+enum Side { case left, right }
+
+struct SyncRequest {
+    let mode: SyncMode
+    let direction: SyncDirection
+}
+
+/// Menu commands, delivered to the panes (object: `Side`) and sync controls (`SyncRequest`).
 extension Notification.Name {
-    static let forceSync = Notification.Name("forceSync")
-    static let slurpSync = Notification.Name("slurpSync")
-    static let forceSyncReverse = Notification.Name("forceSyncReverse")
-    static let slurpSyncReverse = Notification.Name("slurpSyncReverse")
-    static let syncCompleted = Notification.Name("syncCompleted")
-    static let selectAllLeft = Notification.Name("selectAllLeft")
-    static let selectAllRight = Notification.Name("selectAllRight")
-    static let deselectAllLeft = Notification.Name("deselectAllLeft")
-    static let deselectAllRight = Notification.Name("deselectAllRight")
+    static let syncRequested = Notification.Name("syncRequested")
+    static let selectAll = Notification.Name("selectAll")
+    static let selectNone = Notification.Name("selectNone")
 }

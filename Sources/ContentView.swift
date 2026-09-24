@@ -4,8 +4,8 @@ import AppKit
 struct ContentView: View {
     @EnvironmentObject var syncManager: SyncManager
     @EnvironmentObject var theme: ThemeManager
-    @StateObject private var leftBrowser = FileBrowserViewModel(initialPath: FileManager.default.homeDirectoryForCurrentUser)
-    @StateObject private var rightBrowser = FileBrowserViewModel(initialPath: FileManager.default.homeDirectoryForCurrentUser)
+    @StateObject private var leftBrowser = FileBrowserViewModel()
+    @StateObject private var rightBrowser = FileBrowserViewModel()
     @State private var showingSettings = false
     @State private var syncDirection: SyncDirection = .leftToRight
 
@@ -19,9 +19,9 @@ struct ContentView: View {
                 titleBar
 
                 HStack(spacing: 0) {
-                    FileBrowserPane(viewModel: leftBrowser, title: "Local")
+                    FileBrowserPane(viewModel: leftBrowser, side: .left)
                     SyncControls(leftBrowser: leftBrowser, rightBrowser: rightBrowser, direction: $syncDirection)
-                    FileBrowserPane(viewModel: rightBrowser, title: "Local")
+                    FileBrowserPane(viewModel: rightBrowser, side: .right)
                 }
 
                 if syncManager.showingLog {
@@ -31,65 +31,8 @@ struct ContentView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .forceSync)) { _ in
-            runSync(mode: .force, direction: .leftToRight)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .slurpSync)) { _ in
-            runSync(mode: .slurp, direction: .leftToRight)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .forceSyncReverse)) { _ in
-            runSync(mode: .force, direction: .rightToLeft)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .slurpSyncReverse)) { _ in
-            runSync(mode: .slurp, direction: .rightToLeft)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .syncCompleted)) { notification in
-            // Refresh the destination pane after successful sync
-            if let direction = notification.object as? SyncDirection {
-                if direction == .leftToRight {
-                    rightBrowser.refresh()
-                } else {
-                    leftBrowser.refresh()
-                }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .selectAllLeft)) { _ in
-            leftBrowser.selectedItems = Set(leftBrowser.items.map { $0.id })
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .selectAllRight)) { _ in
-            rightBrowser.selectedItems = Set(rightBrowser.items.map { $0.id })
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .deselectAllLeft)) { _ in
-            leftBrowser.selectedItems.removeAll()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .deselectAllRight)) { _ in
-            rightBrowser.selectedItems.removeAll()
-        }
         .sheet(isPresented: $showingSettings) { SettingsSheet() }
         .animation(.easeInOut(duration: 0.25), value: syncManager.showingLog)
-    }
-
-    private func runSync(mode: SyncMode, direction: SyncDirection) {
-        // Use syncPath which handles both local and remote paths
-        syncManager.leftSyncPath = leftBrowser.syncPath
-        syncManager.rightSyncPath = rightBrowser.syncPath
-
-        // Get selected files from the source browser
-        let sourceBrowser = direction == .leftToRight ? leftBrowser : rightBrowser
-
-        // Build selected file paths (with remote prefix if needed)
-        let selectedPaths: [String] = sourceBrowser.items
-            .filter { sourceBrowser.selectedItems.contains($0.id) }
-            .map { item in
-                if case .remote(let host) = sourceBrowser.mode {
-                    return "\(host):\(item.url.path)"
-                } else {
-                    return item.url.path
-                }
-            }
-
-        syncManager.selectedFilePaths = selectedPaths
-        syncManager.sync(mode: mode, direction: direction)
     }
 
     private var titleBar: some View {
@@ -130,6 +73,7 @@ struct ContentView: View {
                             .foregroundColor(theme.text3)
                     }
                     .buttonStyle(.plain)
+                    .help("Settings")
                 }
                 .padding(.trailing, 16)
             }

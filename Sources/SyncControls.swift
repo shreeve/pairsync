@@ -7,8 +7,9 @@ struct SyncControls: View {
     @EnvironmentObject var syncManager: SyncManager
     @Binding var direction: SyncDirection
 
-    @State private var showDirectoryConfirm = false
-    @State private var pendingSyncMode: SyncMode?
+    @State private var confirmingFolderSync = false
+    @State private var pendingMode: SyncMode?
+    @State private var syncError: String?
 
     var body: some View {
         VStack(spacing: 20) {
@@ -23,12 +24,8 @@ struct SyncControls: View {
                 DirectionToggle(direction: $direction)
             }
 
-            SyncButton(mode: .force, direction: direction, isLoading: syncManager.isSyncing) {
-                prepareSyncAndRun(mode: .force)
-            }
-
-            SyncButton(mode: .slurp, direction: direction, isLoading: syncManager.isSyncing) {
-                prepareSyncAndRun(mode: .slurp)
+            ForEach(SyncMode.allCases, id: \.self) { mode in
+                SyncButton(mode: mode, direction: direction, isLoading: syncManager.isSyncing) { start(mode) }
             }
 
             Spacer()
@@ -51,77 +48,60 @@ struct SyncControls: View {
             Spacer().frame(height: 16)
         }
         .frame(width: 90)
-        .alert("Sync Entire Directory?", isPresented: $showDirectoryConfirm) {
-            Button("Cancel", role: .cancel) {
-                pendingSyncMode = nil
+        .onReceive(NotificationCenter.default.publisher(for: .syncRequested)) { note in
+            if let request = note.object as? SyncRequest {
+                direction = request.direction
+                start(request.mode)
             }
-            Button("Sync All") {
-                if let mode = pendingSyncMode {
-                    executeSync(mode: mode)
-                }
-                pendingSyncMode = nil
-            }
+        }
+        .alert("Sync Entire Folder?", isPresented: $confirmingFolderSync, presenting: pendingMode) { mode in
+            Button("Cancel", role: .cancel) {}
+            Button("Preview") { run(mode, dryRun: true) }
+            Button(mode == .force ? "Mirror" : "Copy All", role: mode == .force ? .destructive : nil) { run(mode) }
+        } message: { mode in
+            let (source, destination) = browsers
+            let from = (source.path as NSString).lastPathComponent, to = (destination.path as NSString).lastPathComponent
+            Text(mode == .force
+                 ? "Nothing is selected, so \"\(to)\" will be made an exact copy of \"\(from)\". Files in \"\(to)\" that aren't in \"\(from)\" will be deleted.\n\nPreview shows what would change without changing anything."
+                 : "Nothing is selected, so everything in \"\(from)\" will be copied into \"\(to)\".")
+        }
+        .alert("Can't Sync", isPresented: Binding(get: { syncError != nil }, set: { if !$0 { syncError = nil } })) {
+            Button("OK") {}
         } message: {
-            let sourceBrowser = direction == .leftToRight ? leftBrowser : rightBrowser
-            let dirName = sourceBrowser.currentPath?.lastPathComponent ?? sourceBrowser.remotePath
-            Text("No files are selected. This will sync the entire \"\(dirName)\" directory.")
+            Text(syncError ?? "")
         }
     }
 
-    private func prepareSyncAndRun(mode: SyncMode) {
-        // Check if any files are selected
-        let sourceBrowser = direction == .leftToRight ? leftBrowser : rightBrowser
-        let hasSelection = !sourceBrowser.selectedItems.isEmpty
+    /// (source, destination) for the current direction.
+    private var browsers: (FileBrowserViewModel, FileBrowserViewModel) {
+        direction == .leftToRight ? (leftBrowser, rightBrowser) : (rightBrowser, leftBrowser)
+    }
 
-        if hasSelection {
-            // Files selected - sync immediately
-            executeSync(mode: mode)
+    /// Syncs the selection, or asks first when nothing is selected (the whole folder).
+    private func start(_ mode: SyncMode) {
+        guard !syncManager.isSyncing else { return }
+        if browsers.0.selection.isEmpty {
+            pendingMode = mode
+            confirmingFolderSync = true
         } else {
-            // No files selected - show confirmation
-            pendingSyncMode = mode
-            showDirectoryConfirm = true
+            run(mode)
         }
     }
 
-    private func executeSync(mode: SyncMode) {
-        // Use syncPath which handles both local and remote paths
-        syncManager.leftSyncPath = leftBrowser.syncPath
-        syncManager.rightSyncPath = rightBrowser.syncPath
-
-        // Set remote rsync path if either side is remote
-        syncManager.remoteRsyncPath = leftBrowser.remoteRsyncPath ?? rightBrowser.remoteRsyncPath
-
-        // Get selected files from the source browser based on direction
-        let sourceBrowser = direction == .leftToRight ? leftBrowser : rightBrowser
-
-        // Log selection state to sync log
-        let selectedCount = sourceBrowser.selectedItems.count
-        let directionStr = direction == .leftToRight ? "LEFT → RIGHT" : "RIGHT → LEFT"
-        syncManager.addLog("Direction: \(directionStr)")
-
-        if selectedCount > 0 {
-            syncManager.addLog("Syncing \(selectedCount) selected item(s)")
-        } else {
-            syncManager.addLog("Syncing entire directory")
-        }
-
-        // Build selected file paths (with remote prefix if needed)
-        let selectedPaths: [String] = sourceBrowser.items
-            .filter { sourceBrowser.selectedItems.contains($0.id) }
-            .map { item in
-                if case .remote(let host) = sourceBrowser.mode {
-                    return "\(host):\(item.url.path)"
-                } else {
-                    return item.url.path
-                }
+    private func run(_ mode: SyncMode, dryRun: Bool = false) {
+        let (source, destination) = browsers
+        let items = source.selectedItems.map(\.path)
+        do {
+            let arguments = try rsyncArguments(mode: mode, from: source.endpoint, items: items,
+                                               to: destination.endpoint, dryRun: dryRun)
+            let what = items.isEmpty ? "entire folder" : items.count == 1 ? "1 item" : "\(items.count) items"
+            let title = "\(mode.rawValue) \(direction.arrow) \(what)" + (dryRun ? " (preview, nothing changes)" : "")
+            syncManager.run(arguments, title: title) {
+                if !dryRun { destination.refresh() }
             }
-
-        for path in selectedPaths {
-            syncManager.addLog("  → \(path)")
+        } catch {
+            syncError = error.localizedDescription
         }
-
-        syncManager.selectedFilePaths = selectedPaths
-        syncManager.sync(mode: mode, direction: direction)
     }
 }
 
@@ -176,7 +156,6 @@ struct SyncButton: View {
     let action: () -> Void
     @State private var isHovered = false
 
-    private var arrow: String { direction == .leftToRight ? "→" : "←" }
     private var colors: [Color] { mode == .force ? [.orange, .red] : [.cyan, .blue] }
 
     var body: some View {
@@ -187,7 +166,7 @@ struct SyncButton: View {
                 } else {
                     Image(systemName: mode.icon)
                         .font(.system(size: 14, weight: .semibold))
-                    Text("\(mode.rawValue) \(arrow)")
+                    Text("\(mode.rawValue) \(direction.arrow)")
                         .font(.system(size: 10, weight: .semibold))
                 }
             }

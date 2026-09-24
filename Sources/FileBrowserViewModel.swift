@@ -1,286 +1,152 @@
+import AppKit
 import Foundation
-import SwiftUI
 
-// MARK: - FileBrowserViewModel
-
-enum ConnectionMode: Equatable {
-    case local
-    case remote(host: String)
-
-    var isRemote: Bool {
-        if case .remote = self { return true }
-        return false
-    }
-
-    var host: String? {
-        if case .remote(let h) = self { return h }
-        return nil
-    }
-}
-
-enum ConnectionStatus: Equatable {
-    case disconnected
-    case connecting
-    case connected
-    case failed(String)
-
-    var isConnected: Bool { self == .connected }
-}
-
+/// One pane: where it's browsing (a local folder or one on a remote host), what's there,
+/// and what's selected.
 @MainActor
-class FileBrowserViewModel: ObservableObject {
-    @Published var currentPath: URL?
-    @Published var remotePath: String = ""
-    @Published var items: [FileItem] = []
-    @Published var selectedItems: Set<UUID> = []
-    @Published var isLoading = false
-    @Published var breadcrumbs: [URL] = []
+final class FileBrowserViewModel: ObservableObject {
+    /// The host this pane browses, or nil for this Mac.
+    @Published private(set) var remote: RemoteHost?
+    @Published private(set) var path = ""
+    @Published private(set) var items: [FileItem] = []
+    @Published private(set) var isLoading = false
+    /// Why `path` couldn't be listed.
+    @Published private(set) var loadError: String?
+    /// Paths of selected items.
+    @Published var selection: Set<String> = []
 
-    // Remote connection
-    @Published var mode: ConnectionMode = .local
-    @Published var connectionStatus: ConnectionStatus = .disconnected
-    @Published var remoteHost: String = ""
+    @Published var hostInput = ""
+    @Published private(set) var isConnecting = false
+    @Published var connectError: String?
+    /// A failed delete, shown as an alert.
+    @Published var actionError: String?
 
-    private nonisolated let fileManager = FileSystemManager.shared
-    private var remoteFileManager: RemoteFileSystemManager?
+    private var remoteHome = "/"
+    private var localPath = NSHomeDirectory()
+    private var loadTask: Task<Void, Never>?
+    private var connectTask: Task<Void, Never>?
 
-    /// The rsync path detected on the remote machine (if connected)
-    var remoteRsyncPath: String? {
-        remoteFileManager?.remoteRsyncPath
+    init(path: String = NSHomeDirectory()) {
+        open(path)
     }
 
-    init(initialPath: URL? = nil) {
-        if let path = initialPath { navigateTo(path) }
-    }
+    var home: String { remote == nil ? NSHomeDirectory() : remoteHome }
+    var endpoint: SyncEndpoint { SyncEndpoint(host: remote, dir: path) }
+    var selectedItems: [FileItem] { items.filter { selection.contains($0.id) } }
 
-    // MARK: - Connection Management
-
-    func connect(to host: String) {
-        guard !host.isEmpty else { return }
-
-        connectionStatus = .connecting
-        remoteFileManager = RemoteFileSystemManager(host: host)
-
-        Task {
-            let success = await remoteFileManager!.testConnection()
-            if success {
-                mode = .remote(host: host)
-                connectionStatus = .connected
-
-                // Detect rsync path on remote machine
-                if let rsyncPath = await remoteFileManager!.detectRsyncPath() {
-                    print("Remote rsync detected: \(rsyncPath)")
-                } else {
-                    print("Warning: No compatible rsync found on remote (need rsync 3.x)")
-                }
-
-                // Navigate to home directory
-                if let home = await remoteFileManager!.getHomeDirectory() {
-                    remotePath = home
-                    await loadRemoteDirectory(home)
-                } else {
-                    remotePath = "/"
-                    await loadRemoteDirectory("/")
-                }
-            } else {
-                connectionStatus = .failed("Connection failed. Check SSH key auth.")
-                remoteFileManager = nil
-            }
+    /// Folders from "/" down to `path`, with the home folder shown as "~".
+    var breadcrumbs: [(name: String, path: String)] {
+        var crumbs: [(name: String, path: String)] = []
+        var dir = path
+        while dir != "/" && !dir.isEmpty {
+            if dir == home { crumbs.append(("~", dir)); break }
+            crumbs.append(((dir as NSString).lastPathComponent, dir))
+            dir = (dir as NSString).deletingLastPathComponent
         }
-    }
-
-    func disconnect() {
-        mode = .local
-        connectionStatus = .disconnected
-        remoteFileManager = nil
-        remotePath = ""
-        items = []
-        breadcrumbs = []
-        selectedItems.removeAll()
-
-        // Return to local home
-        navigateTo(FileManager.default.homeDirectoryForCurrentUser)
+        return [("/", "/")] + crumbs.reversed()
     }
 
     // MARK: - Navigation
 
-    func navigateTo(_ url: URL) {
-        if case .remote = mode {
-            Task { await loadRemoteDirectory(url.path) }
-        } else {
-            loadLocalDirectory(url)
-        }
-    }
-
-    func navigateToRemotePath(_ path: String) {
-        Task { await loadRemoteDirectory(path) }
-    }
-
-    private func loadLocalDirectory(_ url: URL) {
+    /// Lists `dir`. A newer call supersedes one still loading.
+    func open(_ dir: String) {
+        if dir != path { selection = [] }
+        path = dir
         isLoading = true
-        currentPath = url
-        updateBreadcrumbs()
-
-        let fm = fileManager
-        Task.detached {
-            let items = fm.loadDirectory(at: url)
-            await MainActor.run {
-                self.items = items
-                self.isLoading = false
-                self.selectedItems.removeAll()
-            }
-        }
-    }
-
-    private func loadRemoteDirectory(_ path: String) async {
-        guard let rfm = remoteFileManager else { return }
-
-        isLoading = true
-        remotePath = path
-        currentPath = URL(fileURLWithPath: path)
-        updateBreadcrumbs()
-        selectedItems.removeAll()
-
-        let loadedItems = await rfm.loadDirectory(at: path)
-        items = loadedItems
-        isLoading = false
-    }
-
-    func refresh() {
-        if case .remote = mode {
-            Task { await loadRemoteDirectory(remotePath) }
-        } else if let path = currentPath {
-            navigateTo(path)
-        }
-    }
-
-    func deleteItem(_ item: FileItem) {
-        if case .remote(let host) = mode {
-            // Delete remote file via SSH
-            deleteRemoteItem(host: host, path: item.url.path)
-        } else {
-            // Delete local file
-            deleteLocalItem(at: item.url)
-        }
-    }
-
-    private func deleteLocalItem(at url: URL) {
-        Task.detached { [weak self] in
+        loadError = nil
+        let remote = remote
+        loadTask?.cancel()
+        loadTask = Task {
+            let result: Result<[FileItem], Error>
             do {
-                try FileManager.default.removeItem(at: url)
-                await MainActor.run {
-                    self?.refresh()
-                }
+                let listed = if let remote { try await remote.list(dir) } else { try await listLocal(dir) }
+                result = .success(listed)
             } catch {
-                await MainActor.run {
-                    print("Delete failed: \(error.localizedDescription)")
-                }
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            isLoading = false
+            switch result {
+            case .success(let listed):
+                items = listed
+                selection.formIntersection(listed.map(\.id))
+            case .failure(let error):
+                items = []
+                loadError = error.localizedDescription
             }
         }
     }
 
-    private func deleteRemoteItem(host: String, path: String) {
-        Task.detached { [weak self] in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-            // Pass the full command as a single argument - SSH will execute it on the remote
-            let escapedPath = path.replacingOccurrences(of: "'", with: "'\\''")
-            process.arguments = [host, "rm -rf '\(escapedPath)'"]
+    func refresh() { open(path) }
+    func goUp() { open((path as NSString).deletingLastPathComponent) }
+    func goHome() { open(home) }
 
-            let errorPipe = Pipe()
-            process.standardError = errorPipe
-
-            do {
-                try process.run()
-                process.waitUntilExit()
-
-                let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                let errorOutput = String(data: errorData, encoding: .utf8) ?? ""
-
-                await MainActor.run {
-                    if process.terminationStatus == 0 {
-                        self?.refresh()
-                    } else {
-                        print("Remote delete failed (\(path)): \(errorOutput)")
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    print("Remote delete error: \(error.localizedDescription)")
-                }
-            }
-        }
-    }
-
-    func navigateUp() {
-        if case .remote = mode {
-            let parent = (remotePath as NSString).deletingLastPathComponent
-            Task { await loadRemoteDirectory(parent) }
-        } else if let c = currentPath {
-            navigateTo(c.deletingLastPathComponent())
-        }
-    }
-
-    func navigateToHome() {
-        if case .remote = mode {
-            Task {
-                if let home = await remoteFileManager?.getHomeDirectory() {
-                    await loadRemoteDirectory(home)
-                }
-            }
-        } else {
-            navigateTo(FileManager.default.homeDirectoryForCurrentUser)
-        }
-    }
-
-    func selectDirectory() {
-        // Only works for local mode
-        guard case .local = mode else { return }
-
+    func chooseLocalFolder() {
+        guard remote == nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         panel.prompt = "Select"
-        if let currentPath { panel.directoryURL = currentPath }
-        if panel.runModal() == .OK, let url = panel.url { navigateTo(url) }
+        panel.directoryURL = URL(fileURLWithPath: path)
+        if panel.runModal() == .OK, let url = panel.url { open(url.path) }
     }
 
-    private func updateBreadcrumbs() {
-        if case .remote = mode {
-            // Remote breadcrumbs from path string
-            var crumbs: [URL] = []
-            var path = remotePath
-            while path != "/" && !path.isEmpty {
-                crumbs.insert(URL(fileURLWithPath: path), at: 0)
-                path = (path as NSString).deletingLastPathComponent
+    // MARK: - Remote connection
+
+    func connect() {
+        guard !isConnecting else { return }
+        guard var host = RemoteHost(hostInput.trimmingCharacters(in: .whitespaces)) else {
+            connectError = "Enter user@host or an ssh config alias"
+            return
+        }
+        isConnecting = true
+        connectError = nil
+        connectTask = Task {
+            do {
+                let home = try await host.connect()
+                guard !Task.isCancelled else { return }
+                isConnecting = false
+                localPath = path
+                remoteHome = home
+                remote = host
+                open(home)
+            } catch {
+                guard !Task.isCancelled else { return }
+                isConnecting = false
+                connectError = error.localizedDescription
             }
-            crumbs.insert(URL(fileURLWithPath: "/"), at: 0)
-            breadcrumbs = crumbs
-        } else {
-            guard let current = currentPath else { breadcrumbs = []; return }
-            var crumbs: [URL] = []
-            var url = current
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            while url.path != "/" {
-                crumbs.insert(url, at: 0)
-                if url == home { break }
-                url = url.deletingLastPathComponent()
-            }
-            if crumbs.first?.path != "/" && current.path.hasPrefix("/") {
-                crumbs.insert(URL(fileURLWithPath: "/"), at: 0)
-            }
-            breadcrumbs = crumbs
         }
     }
 
-    // MARK: - Path for Sync
+    func cancelConnect() {
+        connectTask?.cancel()
+        isConnecting = false
+    }
 
-    var syncPath: String {
-        if case .remote(let host) = mode {
-            return "\(host):\(remotePath)"
+    /// Returns to the local folder this pane showed before connecting.
+    func disconnect() {
+        remote = nil
+        connectError = nil
+        open(localPath)
+    }
+
+    // MARK: - Delete
+
+    /// Local items go to the Trash. Remote items are deleted for good (`rm -rf`).
+    func delete(_ item: FileItem) {
+        let remote = remote
+        Task {
+            do {
+                if let remote {
+                    try await remote.remove(item.path)
+                } else {
+                    try FileManager.default.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: nil)
+                }
+                refresh()
+            } catch {
+                actionError = "Couldn't delete \"\(item.name)\": \(error.localizedDescription)"
+            }
         }
-        return currentPath?.path ?? ""
     }
 }

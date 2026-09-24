@@ -3,22 +3,27 @@ import SwiftUI
 
 // MARK: - FileItem
 
+/// An entry in a local or remote directory. `path` is absolute on the machine it lives on.
 struct FileItem: Identifiable, Hashable {
-    let id = UUID()
-    let url: URL
+    let path: String
     let name: String
+    /// Symlinks to folders count as folders, so they can be opened.
     let isDirectory: Bool
+    /// Dot files, plus local files flagged hidden (like ~/Library).
+    let isHidden: Bool
     let size: Int64
-    let modificationDate: Date?
+    let modified: Date?
+
+    var id: String { path }
 
     var icon: String {
         if isDirectory { return "folder" }
-        return iconForExtension(url.pathExtension.lowercased())
+        return iconForExtension((name as NSString).pathExtension.lowercased())
     }
 
     var iconColor: Color {
         if isDirectory { return .cyan }
-        return colorForExtension(url.pathExtension.lowercased())
+        return colorForExtension((name as NSString).pathExtension.lowercased())
     }
 
     var formattedSize: String {
@@ -27,10 +32,13 @@ struct FileItem: Identifiable, Hashable {
     }
 
     var formattedDate: String {
-        guard let date = modificationDate else { return "—" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM/dd/yy, hh:mm a"
-        return formatter.string(from: date)
+        modified?.formatted(date: .numeric, time: .shortened) ?? "—"
+    }
+
+    /// Folders first, then by name as Finder sorts them.
+    static func displayOrder(_ a: FileItem, _ b: FileItem) -> Bool {
+        if a.isDirectory != b.isDirectory { return a.isDirectory }
+        return a.name.localizedStandardCompare(b.name) == .orderedAscending
     }
 
     private func iconForExtension(_ ext: String) -> String {
@@ -65,39 +73,22 @@ struct FileItem: Identifiable, Hashable {
         default: return .secondary
         }
     }
-
-    func hash(into hasher: inout Hasher) { hasher.combine(id) }
-    static func == (lhs: FileItem, rhs: FileItem) -> Bool { lhs.id == rhs.id }
 }
 
-// MARK: - FileSystemManager (Local)
+// MARK: - Local files
 
-class FileSystemManager {
-    static let shared = FileSystemManager()
-
-    func loadDirectory(at url: URL) -> [FileItem] {
-        do {
-            let contents = try FileManager.default.contentsOfDirectory(
-                at: url,
-                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            )
-
-            return contents.compactMap { itemURL -> FileItem? in
-                guard let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]) else { return nil }
-                return FileItem(
-                    url: itemURL,
-                    name: itemURL.lastPathComponent,
-                    isDirectory: values.isDirectory ?? false,
-                    size: Int64(values.fileSize ?? 0),
-                    modificationDate: values.contentModificationDate
-                )
-            }.sorted { a, b in
-                if a.isDirectory != b.isDirectory { return a.isDirectory }
-                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-            }
-        } catch {
-            return []
-        }
-    }
+/// Lists a local directory, hidden entries included. Symlinks to folders count as folders.
+func listLocal(_ dir: String) async throws -> [FileItem] {
+    let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey]
+    let urls = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir, isDirectory: true),
+                                                           includingPropertiesForKeys: Array(keys))
+    return urls.compactMap { url -> FileItem? in
+        guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
+        let isDirectory = values.isSymbolicLink == true
+            ? (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            : values.isDirectory == true
+        return FileItem(path: url.path, name: url.lastPathComponent, isDirectory: isDirectory,
+                        isHidden: values.isHidden == true, size: Int64(values.fileSize ?? 0),
+                        modified: values.contentModificationDate)
+    }.sorted(by: FileItem.displayOrder)
 }

@@ -3,29 +3,33 @@ import SwiftUI
 struct FileBrowserPane: View {
     @EnvironmentObject var theme: ThemeManager
     @ObservedObject var viewModel: FileBrowserViewModel
-    let title: String
-    @State private var hoveredItem: UUID?
+    let side: Side
+    @AppStorage("showHidden") private var showHidden = false
     @State private var showConnectionBar = false
     @State private var itemToDelete: FileItem?
-    @State private var showDeleteConfirm = false
+    @State private var confirmingDelete = false
+
+    private var visibleItems: [FileItem] {
+        showHidden ? viewModel.items : viewModel.items.filter { !$0.isHidden }
+    }
+
+    private var shortcutModifier: String { side == .left ? "⇧⌘" : "⌥⌘" }
 
     var body: some View {
         VStack(spacing: 0) {
             header
 
-            if showConnectionBar || viewModel.mode.isRemote {
+            if showConnectionBar || viewModel.remote != nil {
                 connectionBar
             }
 
             breadcrumbs
 
-            if viewModel.mode.isRemote && viewModel.connectionStatus != .connected {
-                connectionState
-            } else if viewModel.currentPath == nil && !viewModel.mode.isRemote {
-                emptyState
-            } else if viewModel.isLoading {
+            if viewModel.isLoading {
                 loadingState
-            } else if viewModel.items.isEmpty {
+            } else if let error = viewModel.loadError {
+                errorState(error)
+            } else if visibleItems.isEmpty {
                 emptyDirectory
             } else {
                 fileList
@@ -39,40 +43,56 @@ struct FileBrowserPane: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(
-                    viewModel.mode.isRemote
+                    viewModel.remote != nil
                         ? LinearGradient(colors: [.green.opacity(0.5), .green.opacity(0.2)], startPoint: .top, endPoint: .bottom)
                         : LinearGradient(colors: [theme.border1, theme.border2], startPoint: .top, endPoint: .bottom),
-                    lineWidth: viewModel.mode.isRemote ? 2 : 1
+                    lineWidth: viewModel.remote != nil ? 2 : 1
                 )
         )
         .padding(10)
-        .alert("Delete \(itemToDelete?.isDirectory == true ? "Folder" : "File")?", isPresented: $showDeleteConfirm) {
-            Button("Cancel", role: .cancel) {
-                itemToDelete = nil
-            }
-            Button("Delete", role: .destructive) {
-                if let item = itemToDelete {
-                    viewModel.deleteItem(item)
-                    itemToDelete = nil
-                }
-            }
-        } message: {
-            if let item = itemToDelete {
-                Text("Are you sure you want to delete \"\(item.name)\"?\n\nThis action cannot be undone.")
+        .alert(viewModel.remote == nil ? "Move to Trash?" : "Delete Permanently?",
+               isPresented: $confirmingDelete, presenting: itemToDelete) { item in
+            Button("Cancel", role: .cancel) {}
+            Button(viewModel.remote == nil ? "Move to Trash" : "Delete", role: .destructive) { viewModel.delete(item) }
+        } message: { item in
+            if let host = viewModel.remote?.name {
+                Text("\"\(item.name)\" will be deleted from \(host). This can't be undone.")
+            } else {
+                Text("\"\(item.name)\" will be moved to the Trash.")
             }
         }
+        .alert("Delete Failed", isPresented: Binding(get: { viewModel.actionError != nil },
+                                                     set: { if !$0 { viewModel.actionError = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(viewModel.actionError ?? "")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .selectAll)) { note in
+            if note.object as? Side == side { selectAll() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .selectNone)) { note in
+            if note.object as? Side == side { viewModel.selection.removeAll() }
+        }
+        .onChange(of: showHidden) {
+            // Never sync items the user can no longer see.
+            if !showHidden { viewModel.selection.subtract(viewModel.items.filter(\.isHidden).map(\.id)) }
+        }
+    }
+
+    private func selectAll() {
+        viewModel.selection = Set(visibleItems.map(\.id))
     }
 
     private var header: some View {
         HStack {
             // Title with connection indicator
             HStack(spacing: 6) {
-                if viewModel.mode.isRemote {
+                if viewModel.remote != nil {
                     Circle()
-                        .fill(viewModel.connectionStatus == .connected ? .green : .orange)
+                        .fill(.green)
                         .frame(width: 6, height: 6)
                 }
-                Text(viewModel.mode.isRemote ? (viewModel.mode.host ?? "Remote") : title)
+                Text(viewModel.remote?.name ?? "Local")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(theme.text2)
                     .lineLimit(1)
@@ -83,7 +103,7 @@ struct FileBrowserPane: View {
             HStack(spacing: 2) {
                 // SSH toggle button - server icon
                 Button {
-                    if viewModel.mode.isRemote {
+                    if viewModel.remote != nil {
                         viewModel.disconnect()
                         showConnectionBar = false
                     } else {
@@ -93,37 +113,38 @@ struct FileBrowserPane: View {
                     HStack(spacing: 4) {
                         Image(systemName: "server.rack")
                             .font(.system(size: 10, weight: .medium))
-                        Text(viewModel.mode.isRemote ? "SSH" : "SSH")
+                        Text("SSH")
                             .font(.system(size: 9, weight: .semibold))
                     }
-                    .foregroundColor(viewModel.mode.isRemote ? .green : (showConnectionBar ? .cyan : theme.textMuted))
+                    .foregroundColor(viewModel.remote != nil ? .green : (showConnectionBar ? .cyan : theme.textMuted))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 4)
-                            .fill(viewModel.mode.isRemote ? Color.green.opacity(0.15) : (showConnectionBar ? Color.cyan.opacity(0.15) : theme.hoverBg))
+                            .fill(viewModel.remote != nil ? Color.green.opacity(0.15) : (showConnectionBar ? Color.cyan.opacity(0.15) : theme.hoverBg))
                     )
                 }
                 .buttonStyle(.plain)
+                .help(viewModel.remote != nil ? "Disconnect" : "Browse a remote host over SSH")
 
                 Divider().frame(height: 14).padding(.horizontal, 2)
 
-                IconButton(icon: "chevron.left", disabled: viewModel.currentPath == nil) { viewModel.navigateUp() }
-                IconButton(icon: "house", disabled: false) { viewModel.navigateToHome() }
-                IconButton(icon: "arrow.clockwise", disabled: viewModel.currentPath == nil) { viewModel.refresh() }
+                IconButton(icon: "chevron.left", disabled: viewModel.path == "/", tooltip: "Enclosing Folder") { viewModel.goUp() }
+                IconButton(icon: "house", disabled: false, tooltip: "Home") { viewModel.goHome() }
+                IconButton(icon: "arrow.clockwise", disabled: false, tooltip: "Refresh") { viewModel.refresh() }
 
                 Divider().frame(height: 14).padding(.horizontal, 2)
 
-                IconButton(icon: "checkmark.circle", disabled: viewModel.items.isEmpty, tooltip: "Select All (⌘A)") {
-                    viewModel.selectedItems = Set(viewModel.items.map { $0.id })
+                IconButton(icon: "checkmark.circle", disabled: visibleItems.isEmpty, tooltip: "Select All (\(shortcutModifier)A)") {
+                    selectAll()
                 }
-                IconButton(icon: "circle", disabled: viewModel.selectedItems.isEmpty, tooltip: "Select None (⌘D)") {
-                    viewModel.selectedItems.removeAll()
+                IconButton(icon: "circle", disabled: viewModel.selection.isEmpty, tooltip: "Select None (\(shortcutModifier)D)") {
+                    viewModel.selection.removeAll()
                 }
 
-                if !viewModel.mode.isRemote {
+                if viewModel.remote == nil {
                     Divider().frame(height: 14).padding(.horizontal, 2)
-                    IconButton(icon: "folder.badge.plus", disabled: false) { viewModel.selectDirectory() }
+                    IconButton(icon: "folder.badge.plus", disabled: false, tooltip: "Choose Folder…") { viewModel.chooseLocalFolder() }
                 }
             }
         }
@@ -133,82 +154,84 @@ struct FileBrowserPane: View {
     }
 
     private var connectionBar: some View {
-        HStack(spacing: 8) {
-            // Connection status indicator
-            if viewModel.connectionStatus == .connecting {
-                ProgressView()
-                    .scaleEffect(0.5)
-                    .frame(width: 14, height: 14)
-            } else {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 10))
-                    .foregroundColor(viewModel.mode.isRemote ? .green : .cyan)
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if viewModel.isConnecting {
+                    ProgressView()
+                        .scaleEffect(0.5)
+                        .frame(width: 14, height: 14)
+                } else {
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 10))
+                        .foregroundColor(viewModel.remote != nil ? .green : .cyan)
+                }
 
-            TextField("user@hostname", text: $viewModel.remoteHost)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(theme.text1)
-                .disabled(viewModel.mode.isRemote || viewModel.connectionStatus == .connecting)
-                .onSubmit {
-                    // Enter or Cmd+Enter to connect
-                    if !viewModel.remoteHost.isEmpty && !viewModel.mode.isRemote {
-                        viewModel.connect(to: viewModel.remoteHost)
+                TextField("user@hostname", text: $viewModel.hostInput)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(theme.text1)
+                    .disabled(viewModel.remote != nil || viewModel.isConnecting)
+                    .onSubmit { viewModel.connect() }
+
+                if viewModel.remote != nil {
+                    Button("Disconnect") {
+                        viewModel.disconnect()
+                        showConnectionBar = false
                     }
-                }
-
-            if viewModel.mode.isRemote {
-                Button("Disconnect") {
-                    viewModel.disconnect()
-                    showConnectionBar = false
-                }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.red)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Color.red.opacity(0.15)))
-                .buttonStyle(.plain)
-            } else if viewModel.connectionStatus == .connecting {
-                // Connecting state
-                HStack(spacing: 4) {
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.red.opacity(0.15)))
+                    .buttonStyle(.plain)
+                } else if viewModel.isConnecting {
                     Text("Connecting")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.orange)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Color.orange.opacity(0.15)))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.orange.opacity(0.15)))
 
-                Button {
-                    viewModel.disconnect()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(theme.textMuted)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Button("Connect") {
-                    viewModel.connect(to: viewModel.remoteHost)
-                }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.white)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.8)))
-                .buttonStyle(.plain)
-                .disabled(viewModel.remoteHost.isEmpty)
-                .keyboardShortcut(.return, modifiers: .command)
+                    Button {
+                        viewModel.cancelConnect()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(theme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Cancel")
+                } else {
+                    Button("Connect") {
+                        viewModel.connect()
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.8)))
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.hostInput.isEmpty)
+                    .keyboardShortcut(.return, modifiers: .command)
 
-                Button {
-                    showConnectionBar = false
-                    viewModel.remoteHost = ""
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(theme.textMuted)
+                    Button {
+                        showConnectionBar = false
+                        viewModel.hostInput = ""
+                        viewModel.connectError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(theme.textMuted)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+            }
+
+            if let error = viewModel.connectError {
+                Text(error)
+                    .font(.system(size: 10))
+                    .foregroundColor(.red)
+                    .textSelection(.enabled)
             }
         }
         .padding(.horizontal, 14)
@@ -220,20 +243,21 @@ struct FileBrowserPane: View {
         HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if viewModel.mode.isRemote {
+                    if viewModel.remote != nil {
                         Image(systemName: "server.rack")
                             .font(.system(size: 9))
                             .foregroundColor(.green)
                     }
 
-                    ForEach(Array(viewModel.breadcrumbs.enumerated()), id: \.element) { i, url in
+                    let crumbs = viewModel.breadcrumbs
+                    ForEach(Array(crumbs.enumerated()), id: \.element.path) { i, crumb in
                         if i > 0 {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9, weight: .bold))
                                 .foregroundColor(theme.textMuted.opacity(0.5))
                         }
-                        BreadcrumbButton(url: url, isLast: i == viewModel.breadcrumbs.count - 1) {
-                            viewModel.navigateTo(url)
+                        BreadcrumbButton(name: crumb.name, isLast: i == crumbs.count - 1) {
+                            viewModel.open(crumb.path)
                         }
                     }
                     Spacer()
@@ -243,23 +267,19 @@ struct FileBrowserPane: View {
 
             // Select All / None
             HStack(spacing: 4) {
-                Button("All") {
-                    viewModel.selectedItems = Set(viewModel.items.map { $0.id })
-                }
-                .font(.system(size: 9, weight: .medium))
-                .foregroundColor(theme.textMuted)
-                .buttonStyle(.plain)
+                Button("All") { selectAll() }
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundColor(theme.textMuted)
+                    .buttonStyle(.plain)
 
                 Text("·")
                     .font(.system(size: 9))
                     .foregroundColor(theme.textMuted.opacity(0.5))
 
-                Button("None") {
-                    viewModel.selectedItems.removeAll()
-                }
-                .font(.system(size: 9, weight: .medium))
-                .foregroundColor(theme.textMuted)
-                .buttonStyle(.plain)
+                Button("None") { viewModel.selection.removeAll() }
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundColor(theme.textMuted)
+                    .buttonStyle(.plain)
             }
             .padding(.horizontal, 10)
         }
@@ -270,20 +290,16 @@ struct FileBrowserPane: View {
     private var fileList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                ForEach(viewModel.items) { item in
+                ForEach(visibleItems) { item in
                     FileRow(
                         item: item,
-                        isHovered: hoveredItem == item.id,
-                        isSelected: viewModel.selectedItems.contains(item.id),
-                        onTap: { viewModel.selectedItems.formSymmetricDifference([item.id]) },
-                        onDoubleTap: { if item.isDirectory { viewModel.navigateTo(item.url) } }
+                        isSelected: viewModel.selection.contains(item.id),
+                        onTap: { viewModel.selection.formSymmetricDifference([item.id]) },
+                        onDoubleTap: { if item.isDirectory { viewModel.open(item.path) } }
                     )
-                    .onHover { hoveredItem = $0 ? item.id : nil }
                     .contextMenu {
                         Button {
-                            if item.isDirectory {
-                                viewModel.navigateTo(item.url)
-                            }
+                            viewModel.open(item.path)
                         } label: {
                             Label("Open", systemImage: "folder")
                         }
@@ -292,19 +308,19 @@ struct FileBrowserPane: View {
                         Divider()
 
                         Button {
-                            viewModel.selectedItems.formSymmetricDifference([item.id])
+                            viewModel.selection.formSymmetricDifference([item.id])
                         } label: {
-                            Label(viewModel.selectedItems.contains(item.id) ? "Deselect" : "Select",
-                                  systemImage: viewModel.selectedItems.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                            Label(viewModel.selection.contains(item.id) ? "Deselect" : "Select",
+                                  systemImage: viewModel.selection.contains(item.id) ? "checkmark.circle.fill" : "circle")
                         }
 
                         Divider()
 
                         Button(role: .destructive) {
                             itemToDelete = item
-                            showDeleteConfirm = true
+                            confirmingDelete = true
                         } label: {
-                            Label("Delete", systemImage: "trash")
+                            Label(viewModel.remote == nil ? "Move to Trash" : "Delete", systemImage: "trash")
                         }
                     }
                 }
@@ -313,76 +329,27 @@ struct FileBrowserPane: View {
         }
     }
 
-    private var connectionState: some View {
-        VStack(spacing: 14) {
-            switch viewModel.connectionStatus {
-            case .connecting:
-                ProgressView()
-                    .scaleEffect(0.8)
-                    .tint(.cyan)
-                Text("Connecting...")
-                    .font(.system(size: 13))
-                    .foregroundColor(theme.textMuted)
-
-            case .failed(let message):
-                Image(systemName: "wifi.exclamationmark")
-                    .font(.system(size: 36))
-                    .foregroundColor(.red.opacity(0.7))
-                Text("Connection Failed")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(theme.text2)
-                Text(message)
-                    .font(.system(size: 11))
-                    .foregroundColor(theme.textMuted)
-                    .multilineTextAlignment(.center)
-                Button("Try Again") {
-                    viewModel.connect(to: viewModel.remoteHost)
-                }
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 32))
+                .foregroundColor(.orange.opacity(0.7))
+            Text("Can't Open Folder")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(theme.text2)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundColor(theme.textMuted)
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+                .padding(.horizontal, 20)
+            Button("Try Again") { viewModel.refresh() }
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(RoundedRectangle(cornerRadius: 4).fill(Color.cyan))
                 .buttonStyle(.plain)
-
-            case .disconnected:
-                Image(systemName: "server.rack")
-                    .font(.system(size: 36))
-                    .foregroundColor(theme.textMuted.opacity(0.5))
-                Text("Not Connected")
-                    .font(.system(size: 13))
-                    .foregroundColor(theme.textMuted)
-
-            case .connected:
-                EmptyView()
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "folder.badge.questionmark")
-                .font(.system(size: 40))
-                .foregroundStyle(LinearGradient(colors: [theme.textMuted.opacity(0.5), theme.textMuted.opacity(0.2)], startPoint: .top, endPoint: .bottom))
-
-            Text("No Directory Selected")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(theme.textMuted)
-
-            Button { viewModel.selectDirectory() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.badge.plus")
-                    Text("Select Directory")
-                }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(LinearGradient(colors: [.cyan, .blue], startPoint: .leading, endPoint: .trailing))
-                .cornerRadius(6)
-            }
-            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -416,8 +383,7 @@ struct IconButton: View {
     @EnvironmentObject var theme: ThemeManager
     let icon: String
     let disabled: Bool
-    var highlighted: Bool = false
-    var tooltip: String? = nil
+    let tooltip: String
     let action: () -> Void
     @State private var isHovered = false
 
@@ -426,8 +392,7 @@ struct IconButton: View {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(
-                    disabled ? theme.textMuted.opacity(0.25) :
-                    (highlighted ? .green : (isHovered ? theme.text1 : theme.textMuted))
+                    disabled ? theme.textMuted.opacity(0.25) : (isHovered ? theme.text1 : theme.textMuted)
                 )
                 .frame(width: 22, height: 22)
                 .background(RoundedRectangle(cornerRadius: 5).fill(isHovered && !disabled ? theme.hoverBg : .clear))
@@ -435,26 +400,20 @@ struct IconButton: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .onHover { isHovered = $0 }
-        .help(tooltip ?? "")
+        .help(tooltip)
     }
 }
 
 struct BreadcrumbButton: View {
     @EnvironmentObject var theme: ThemeManager
-    let url: URL
+    let name: String
     let isLast: Bool
     let action: () -> Void
     @State private var isHovered = false
 
-    private var displayName: String {
-        if url.path == "/" { return "/" }
-        if url == FileManager.default.homeDirectoryForCurrentUser { return "~" }
-        return url.lastPathComponent
-    }
-
     var body: some View {
         Button(action: action) {
-            Text(displayName)
+            Text(name)
                 .font(.system(size: 12, weight: isLast ? .semibold : .medium, design: .monospaced))
                 .foregroundColor(isLast ? .cyan : (isHovered ? theme.text1 : theme.text3))
                 .padding(.horizontal, 8)
@@ -469,10 +428,10 @@ struct BreadcrumbButton: View {
 struct FileRow: View {
     @EnvironmentObject var theme: ThemeManager
     let item: FileItem
-    let isHovered: Bool
     let isSelected: Bool
     let onTap: () -> Void
     let onDoubleTap: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -517,6 +476,7 @@ struct FileRow: View {
                 .padding(.horizontal, 6)
         )
         .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .simultaneousGesture(
             TapGesture(count: 2).onEnded { onDoubleTap() }
         )
