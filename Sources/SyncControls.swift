@@ -96,7 +96,7 @@ struct SyncControls: View {
                                                to: destination.endpoint, dryRun: dryRun)
             let what = items.isEmpty ? "entire folder" : items.count == 1 ? "1 item" : "\(items.count) items"
             let title = "\(mode.rawValue) \(direction.arrow) \(what)" + (dryRun ? " (preview, nothing changes)" : "")
-            syncManager.run(arguments, title: title) {
+            syncManager.run(arguments, title: title) { _ in
                 if !dryRun { destination.refresh() }
             }
         } catch {

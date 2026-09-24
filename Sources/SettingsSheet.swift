@@ -93,8 +93,8 @@ struct SettingsSheet: View {
                             ShortcutRow(keys: "⌥⌘S", action: "← Slurp Sync")
                             ShortcutRow(keys: "⇧⌘A", action: "Select All - Left Pane")
                             ShortcutRow(keys: "⌥⌘A", action: "Select All - Right Pane")
-                            ShortcutRow(keys: "⇧⌘D", action: "Deselect All - Left Pane")
-                            ShortcutRow(keys: "⌥⌘D", action: "Deselect All - Right Pane")
+                            ShortcutRow(keys: "⇧⌘N", action: "Deselect All - Left Pane")
+                            ShortcutRow(keys: "⌥⌘N", action: "Deselect All - Right Pane")
                             ShortcutRow(keys: "⇧⌘.", action: "Show Hidden Files")
                         }
                     }

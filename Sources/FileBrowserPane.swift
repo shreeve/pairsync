@@ -138,7 +138,7 @@ struct FileBrowserPane: View {
                 IconButton(icon: "checkmark.circle", disabled: visibleItems.isEmpty, tooltip: "Select All (\(shortcutModifier)A)") {
                     selectAll()
                 }
-                IconButton(icon: "circle", disabled: viewModel.selection.isEmpty, tooltip: "Select None (\(shortcutModifier)D)") {
+                IconButton(icon: "circle", disabled: viewModel.selection.isEmpty, tooltip: "Select None (\(shortcutModifier)N)") {
                     viewModel.selection.removeAll()
                 }
 
@@ -212,7 +212,6 @@ struct FileBrowserPane: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.8)))
                     .buttonStyle(.plain)
                     .disabled(viewModel.hostInput.isEmpty)
-                    .keyboardShortcut(.return, modifiers: .command)
 
                     Button {
                         showConnectionBar = false
@@ -401,6 +400,7 @@ struct IconButton: View {
         .disabled(disabled)
         .onHover { isHovered = $0 }
         .help(tooltip)
+        .accessibilityLabel(tooltip)
     }
 }
 

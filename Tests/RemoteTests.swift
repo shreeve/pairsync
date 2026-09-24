@@ -82,7 +82,7 @@ final class RemoteTests: XCTestCase {
         let manager = SyncManager()
         func sync(_ args: [String]) async -> Bool {
             var ok = false
-            manager.run(args, title: "test") { ok = true }
+            manager.run(args, title: "test") { ok = $0 }
             while manager.isSyncing { try? await Task.sleep(for: .milliseconds(20)) }
             return ok
         }

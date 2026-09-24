@@ -60,7 +60,7 @@ final class SyncManagerTests: XCTestCase {
     /// Runs a sync the way the app does and waits for it to finish.
     private func sync(_ manager: SyncManager, _ arguments: [String]) async -> Bool {
         var succeeded = false
-        manager.run(arguments, title: "test") { succeeded = true }
+        manager.run(arguments, title: "test") { succeeded = $0 }
         while manager.isSyncing { try? await Task.sleep(for: .milliseconds(20)) }
         return succeeded
     }
@@ -97,6 +97,21 @@ final class SyncManagerTests: XCTestCase {
         let ok = await sync(SyncManager(), args)
         XCTAssertTrue(ok)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root + "/dst"), ["b"])
+    }
+
+    func testPartialTransferIsAWarningNotAFailure() async throws {
+        try XCTSkipIf(rsyncTool == "/usr/bin/rsync", "needs rsync 3 (brew install rsync)")
+        let root = try temporaryDirectory()
+        try FileManager.default.createDirectory(atPath: root + "/src", withIntermediateDirectories: true)
+        try Data().write(to: URL(fileURLWithPath: root + "/src/ok"))
+        try Data().write(to: URL(fileURLWithPath: root + "/src/locked"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root + "/src/locked")
+        let manager = SyncManager()
+        let args = try rsyncArguments(mode: .slurp, from: SyncEndpoint(dir: root + "/src"), items: [], to: SyncEndpoint(dir: root + "/dst"))
+        let ok = await sync(manager, args)
+        XCTAssertFalse(ok)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/dst/ok"))
+        XCTAssertTrue(manager.logs.last?.message.hasPrefix("⚠ Sync finished, but some files were not transferred (exit: 23)") == true)
     }
 
     func testFailureAndLargeOutput() async throws {

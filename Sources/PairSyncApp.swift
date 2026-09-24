@@ -7,7 +7,8 @@ struct PairSyncApp: App {
     @AppStorage("showHidden") private var showHidden = false
 
     var body: some Scene {
-        WindowGroup {
+        // One window: menu commands act on "the" panes, and the log is app-wide.
+        Window("PairSync", id: "main") {
             ContentView()
                 .environmentObject(syncManager)
                 .environmentObject(theme)
@@ -15,8 +16,6 @@ struct PairSyncApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1400, height: 900)
         .commands {
-            CommandGroup(replacing: .newItem) {}
-
             CommandGroup(before: .toolbar) {
                 Toggle("Show Hidden Files", isOn: $showHidden)
                     .keyboardShortcut(".", modifiers: [.command, .shift])
@@ -27,8 +26,9 @@ struct PairSyncApp: App {
                 command("Select All - Left Pane", .selectAll, Side.left, "a", .shift)
                 command("Select All - Right Pane", .selectAll, Side.right, "a", .option)
                 Divider()
-                command("Deselect All - Left Pane", .selectNone, Side.left, "d", .shift)
-                command("Deselect All - Right Pane", .selectNone, Side.right, "d", .option)
+                // N for None: Option-Command-D is taken by macOS (Dock hiding).
+                command("Deselect All - Left Pane", .selectNone, Side.left, "n", .shift)
+                command("Deselect All - Right Pane", .selectNone, Side.right, "n", .option)
             }
 
             CommandMenu("Sync") {

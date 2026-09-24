@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 // MARK: - SyncMode
 
@@ -114,6 +114,14 @@ final class SyncManager: ObservableObject {
     private var process: Process?
     private var cancelled = false
 
+    init() {
+        // Don't leave rsync running unattended after quitting.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.process?.terminate() }
+        }
+    }
+
     /// Keeps a huge transfer from growing the log (and every redraw) without bound.
     private static let maxLogLines = 10_000
 
@@ -123,8 +131,9 @@ final class SyncManager: ObservableObject {
         return formatter
     }()
 
-    /// Runs rsync, streaming its output into the log. `onSuccess` runs after a clean exit.
-    func run(_ arguments: [String], title: String, onSuccess: @escaping () -> Void) {
+    /// Runs rsync, streaming its output into the log. `onFinish` gets whether it succeeded;
+    /// it runs even after a failure, which may still have changed the destination.
+    func run(_ arguments: [String], title: String, onFinish: @escaping (Bool) -> Void) {
         guard !isSyncing else { return }
         showingLog = true
         log("───")
@@ -158,7 +167,7 @@ final class SyncManager: ObservableObject {
             async let stdout: Void = stream(out, isError: false)
             async let stderr: Void = stream(err, isError: true)
             _ = await (stdout, stderr)
-            finish(status: await exit.value, onSuccess: onSuccess)
+            finish(status: await exit.value, onFinish: onFinish)
         }
     }
 
@@ -198,7 +207,7 @@ final class SyncManager: ObservableObject {
         }
     }
 
-    private func finish(status: Int32, onSuccess: () -> Void) {
+    private func finish(status: Int32, onFinish: (Bool) -> Void) {
         process = nil
         isSyncing = false
         if cancelled {
@@ -207,11 +216,14 @@ final class SyncManager: ObservableObject {
         } else if status == 0 {
             log("✓ Sync completed successfully")
             progress = "Sync completed"
-            onSuccess()
+        } else if status == 23 || status == 24 {
+            log("⚠ Sync finished, but some files were not transferred (exit: \(status)); see above", isError: true)
+            progress = "Sync finished with errors"
         } else {
             log("✗ Sync failed (exit: \(status))", isError: true)
             progress = "Sync failed"
         }
+        onFinish(status == 0 && !cancelled)
     }
 }
 
