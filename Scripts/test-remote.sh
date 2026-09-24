@@ -28,7 +28,6 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 StrictModes no
 PidFile $dir/sshd.pid
-Subsystem sftp /usr/libexec/sftp-server
 EOF
 /usr/sbin/sshd -f "$dir/sshd_config" -E "$dir/sshd.log"
 
