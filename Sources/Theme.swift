@@ -9,17 +9,31 @@ enum AppTheme: String, CaseIterable {
     case system = "System"
 }
 
-class ThemeManager: ObservableObject {
+/// The app's palette. The chosen theme also sets the app's AppKit appearance, so alerts,
+/// menus and text fields match, and System follows macOS as it changes.
+final class ThemeManager: ObservableObject {
     @Published var theme: AppTheme {
-        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "appTheme") }
+        didSet {
+            UserDefaults.standard.set(theme.rawValue, forKey: "appTheme")
+            applyAppearance()
+        }
     }
 
+    private var appearanceObservation: NSKeyValueObservation?
+
     init() {
-        if let saved = UserDefaults.standard.string(forKey: "appTheme"),
-           let t = AppTheme(rawValue: saved) {
-            theme = t
-        } else {
-            theme = .dark
+        theme = UserDefaults.standard.string(forKey: "appTheme").flatMap(AppTheme.init) ?? .dark
+        applyAppearance()
+        appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.objectWillChange.send() }
+        }
+    }
+
+    private func applyAppearance() {
+        NSApplication.shared.appearance = switch theme {
+        case .dark: NSAppearance(named: .darkAqua)
+        case .light: NSAppearance(named: .aqua)
+        case .system: nil
         }
     }
 
@@ -27,7 +41,7 @@ class ThemeManager: ObservableObject {
         switch theme {
         case .dark: return true
         case .light: return false
-        case .system: return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        case .system: return NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         }
     }
 
@@ -43,7 +57,7 @@ class ThemeManager: ObservableObject {
     var text1: Color { isDark ? .white : Color(r: 0.1, g: 0.1, b: 0.12) }
     var text2: Color { isDark ? .white.opacity(0.85) : Color(r: 0.2, g: 0.2, b: 0.25) }
     var text3: Color { isDark ? .white.opacity(0.6) : Color(r: 0.4, g: 0.4, b: 0.45) }
-    var textMuted: Color { isDark ? .secondary : .secondary }
+    var textMuted: Color { .secondary }
 
     // Border/separator colors
     var border1: Color { isDark ? .white.opacity(0.08) : Color(r: 0.85, g: 0.85, b: 0.88) }

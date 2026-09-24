@@ -46,7 +46,7 @@ struct SettingsSheet: View {
                                 Image(systemName: "1.circle.fill")
                                     .font(.system(size: 10))
                                     .foregroundColor(.cyan)
-                                Text("Click the wifi icon in a pane's header")
+                                Text("Click SSH in a pane's header")
                                     .font(.system(size: 11))
                                     .foregroundColor(theme.text3)
                             }
@@ -54,7 +54,7 @@ struct SettingsSheet: View {
                                 Image(systemName: "2.circle.fill")
                                     .font(.system(size: 10))
                                     .foregroundColor(.cyan)
-                                Text("Enter user@hostname and click Connect")
+                                Text("Enter user@hostname (or an ~/.ssh/config alias) and click Connect")
                                     .font(.system(size: 11))
                                     .foregroundColor(theme.text3)
                             }
@@ -78,9 +78,9 @@ struct SettingsSheet: View {
                     // Sync Modes Info
                     SettingsSection(title: "Sync Modes", icon: "info.circle") {
                         VStack(alignment: .leading, spacing: 14) {
-                            ModeInfo(mode: .force, cmd: "rsync -haz --info=name,del --delete --force")
+                            ModeInfo(mode: .force)
                             Divider().background(theme.border1)
-                            ModeInfo(mode: .slurp, cmd: "rsync -haz --info=name")
+                            ModeInfo(mode: .slurp)
                         }
                     }
 
@@ -91,6 +91,11 @@ struct SettingsSheet: View {
                             ShortcutRow(keys: "⇧⌘S", action: "Slurp Sync →")
                             ShortcutRow(keys: "⌥⌘F", action: "← Force Sync")
                             ShortcutRow(keys: "⌥⌘S", action: "← Slurp Sync")
+                            ShortcutRow(keys: "⇧⌘A", action: "Select All - Left Pane")
+                            ShortcutRow(keys: "⌥⌘A", action: "Select All - Right Pane")
+                            ShortcutRow(keys: "⇧⌘D", action: "Deselect All - Left Pane")
+                            ShortcutRow(keys: "⌥⌘D", action: "Deselect All - Right Pane")
+                            ShortcutRow(keys: "⇧⌘.", action: "Show Hidden Files")
                         }
                     }
 
@@ -101,7 +106,7 @@ struct SettingsSheet: View {
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundColor(theme.text2)
                             Spacer()
-                            Text("v0.5.0")
+                            Text((Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).map { "v" + $0 } ?? "dev build")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(theme.textMuted)
                         }
@@ -146,7 +151,6 @@ struct SettingsSection<Content: View>: View {
 struct ModeInfo: View {
     @EnvironmentObject var theme: ThemeManager
     let mode: SyncMode
-    let cmd: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -161,7 +165,7 @@ struct ModeInfo: View {
             Text(mode.description)
                 .font(.system(size: 11))
                 .foregroundColor(theme.textMuted)
-            Text(cmd)
+            Text(mode.command)
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundColor(.cyan.opacity(0.75))
                 .padding(.horizontal, 6)
