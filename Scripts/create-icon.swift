@@ -3,8 +3,9 @@
 import AppKit
 import Foundation
 
-// Create iconset directory
-let resourcesDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+// Writes Resources/AppIcon.icns next to this script's folder, from any working directory
+let resourcesDir = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
     .deletingLastPathComponent()
     .appendingPathComponent("Resources")
 let iconsetDir = resourcesDir.appendingPathComponent("AppIcon.iconset")
@@ -25,10 +26,13 @@ let sizes: [(Int, String)] = [
     (1024, "icon_512x512@2x.png"),
 ]
 
-func createIcon(size: Int) -> NSImage {
-    let image = NSImage(size: NSSize(width: size, height: size))
-
-    image.lockFocus()
+/// Draws into a bitmap of exactly `size` pixels (NSImage.lockFocus would use the screen's scale).
+func createIcon(size: Int) -> NSBitmapImageRep {
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
+                                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
 
     let rect = NSRect(x: 0, y: 0, width: size, height: size)
     let cornerRadius = CGFloat(size) * 0.22
@@ -66,16 +70,12 @@ func createIcon(size: Int) -> NSImage {
         tintedImage.draw(at: NSPoint(x: x, y: y), from: .zero, operation: .sourceOver, fraction: 1.0)
     }
 
-    image.unlockFocus()
-    return image
+    NSGraphicsContext.restoreGraphicsState()
+    return bitmap
 }
 
 for (size, filename) in sizes {
-    let image = createIcon(size: size)
-
-    if let tiffData = image.tiffRepresentation,
-       let bitmap = NSBitmapImageRep(data: tiffData),
-       let pngData = bitmap.representation(using: .png, properties: [:]) {
+    if let pngData = createIcon(size: size).representation(using: .png, properties: [:]) {
         let outputURL = iconsetDir.appendingPathComponent(filename)
         try? pngData.write(to: outputURL)
         print("Created \(filename) (\(size)x\(size))")
