@@ -194,6 +194,7 @@ pairsync/
 ├── Package.swift
 ├── README.md
 ├── CHANGELOG.md
+├── HANDOFF.md                  # Current state, what's unverified, open decisions
 ├── LAUNCH.md
 ├── Resources/
 │   ├── AppIcon.icns                # App icon
