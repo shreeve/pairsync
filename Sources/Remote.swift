@@ -124,9 +124,10 @@ struct RemoteHost: Equatable {
     }
 
     /// Connects, returning the login directory and finding the host's rsync 3.x (Force and
-    /// Slurp need it; macOS hosts ship openrsync, so prefer Homebrew's or MacPorts').
+    /// Slurp need it; macOS ships openrsync, so look for Homebrew's or MacPorts'). Without
+    /// one, rsync falls back to whatever `rsync` is on the host's PATH.
     mutating func connect() async throws -> String {
-        let script = #"pwd; for p in /opt/homebrew/bin/rsync /usr/local/bin/rsync /opt/local/bin/rsync /usr/bin/rsync; do "$p" --version 2>/dev/null | grep -q "rsync  *version [3-9]" && { echo "$p"; break; }; done; true"#
+        let script = #"pwd; for p in /opt/homebrew/bin/rsync /opt/local/bin/rsync; do "$p" --version 2>/dev/null | grep -q "rsync  *version [3-9]" && { echo "$p"; break; }; done; true"#
         let result = await runTool("/usr/bin/ssh", SSH.options + [name, "sh -c \(shellQuote(script))"])
         guard result.status == 0 else { throw UserError(result.failure) }
         let paths = result.out.split(separator: "\n").filter { $0.hasPrefix("/") }.map(String.init)

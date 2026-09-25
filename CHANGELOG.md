@@ -17,7 +17,7 @@
 - "Deselect All - Right Pane" was unreachable (⌥⌘D is macOS's Dock shortcut).
 - System theme follows macOS appearance changes; alerts, menus and text fields match the chosen theme.
 - Settings showed v0.5.0, a nonexistent wifi icon, and an incomplete shortcut list. Tooltips showed wrong shortcuts.
-- `build-app.sh` builds a universal (arm64 + x86_64) app when Xcode is installed and signs the whole bundle. `create-icon.swift` works from any folder and renders exact pixel sizes.
+- `build-app.sh` signs the whole bundle, not just the binary, and finds the binary on newer SwiftPM layouts. `create-icon.swift` works from any folder and renders exact pixel sizes.
 
 ### Added
 - Preview (`--dry-run`) in the whole-folder confirmation, which now names both folders and says what Force deletes.
@@ -28,6 +28,7 @@
 - Tests (`swift test`; `Scripts/test-remote.sh` for SSH).
 
 ### Changed
+- **Requires macOS 27 or later on Apple Silicon** (was macOS 14, Apple Silicon or Intel). Builds are arm64 only. rsync 3 is looked for only in Homebrew's `/opt/homebrew` and MacPorts' `/opt/local`, on this Mac and on remote Macs; other hosts use the rsync on their PATH.
 - **Deselect All shortcuts are now ⇧⌘N / ⌥⌘N** (were ⇧⌘D / ⌥⌘D).
 - **Local Delete moves items to the Trash.** Remote Delete is still permanent.
 - Connect with Return in the SSH field (the ⌘Return shortcut was dropped because both panes claimed it).

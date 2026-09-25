@@ -6,8 +6,7 @@
 #   ./Scripts/build-app.sh          # Build release app
 #   ./Scripts/build-app.sh --dmg    # Build release app + create DMG
 #
-# Builds a universal (arm64 + x86_64) binary when the toolchain can (Xcode's can),
-# otherwise one for this Mac. Signs ad hoc, or with $CODESIGN_IDENTITY if set.
+# Builds for Apple Silicon (arm64) only. Signs ad hoc, or with $CODESIGN_IDENTITY if set.
 #
 
 set -euo pipefail
@@ -22,7 +21,7 @@ APP_NAME="PairSync"
 BUNDLE_ID="com.pairsync.app"
 VERSION="0.6.1"
 BUILD_NUMBER="1"
-MIN_MACOS="14.0"
+MIN_MACOS="27.0"
 
 # Directories
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -42,20 +41,15 @@ echo ""
 # Step 1: Build release binary
 echo -e "${BLUE}[1/4] Compiling Swift code (release)...${NC}"
 cd "$PROJECT_DIR"
-ARCH_FLAGS="--arch arm64 --arch x86_64"
-if ! swift build -c release $ARCH_FLAGS; then
-    echo -e "${BLUE}  ⚠ Universal build unavailable (needs Xcode); building for this Mac only${NC}"
-    ARCH_FLAGS=""
-    swift build -c release
-fi
-BUILD_DIR="$(swift build -c release $ARCH_FLAGS --show-bin-path)"
+swift build -c release --arch arm64
+BUILD_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
 
 if [ ! -f "$BUILD_DIR/$APP_NAME" ]; then
     echo -e "${RED}❌ Build failed: Binary not found${NC}"
     exit 1
 fi
 
-echo -e "${GREEN}✓ Binary compiled successfully ($(lipo -archs "$BUILD_DIR/$APP_NAME"))${NC}"
+echo -e "${GREEN}✓ Binary compiled successfully${NC}"
 
 # Step 2: Create app bundle structure
 echo -e "${BLUE}[2/4] Creating app bundle...${NC}"

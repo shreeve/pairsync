@@ -24,8 +24,8 @@ A beautiful dual-pane file synchronization app for macOS, built with SwiftUI.
 
 ## Requirements
 
-- macOS 14.0+ (Sonoma), Apple Silicon or Intel
-- Swift 5.9+ (for building from source)
+- macOS 27 or later, on Apple Silicon
+- Xcode or the Command Line Tools for macOS 27 (for building from source)
 - rsync 3.x (Homebrew or MacPorts). The rsync built into macOS can't run PairSync's commands.
 - SSH key authentication configured (for remote connections)
 
@@ -33,7 +33,7 @@ A beautiful dual-pane file synchronization app for macOS, built with SwiftUI.
 
 ### Install rsync (Required)
 
-PairSync needs rsync 3, which Homebrew provides. The rsync that ships with macOS (openrsync, or 2.6.9 on older versions) lacks options PairSync uses:
+PairSync needs rsync 3, which Homebrew provides. The rsync that ships with macOS (openrsync) lacks options PairSync uses:
 
 ```bash
 brew install rsync
@@ -63,7 +63,7 @@ ssh user@hostname "echo Connected!"
 
 Connecting once from Terminal also records the server's host key; PairSync never prompts, so an unknown host key fails with "Host key verification failed".
 
-Any `Host` alias from `~/.ssh/config` works in the SSH field, which is the easiest way to use a non-standard port, a specific key, or a jump host. For remote hosts, PairSync prefers rsync 3 at `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` or `/usr/bin`, and otherwise uses whatever `rsync` is on the remote PATH.
+Any `Host` alias from `~/.ssh/config` works in the SSH field, which is the easiest way to use a non-standard port, a specific key, or a jump host. Remote hosts are Macs too: PairSync looks for rsync 3 at `/opt/homebrew/bin` or `/opt/local/bin` there, and otherwise uses whatever `rsync` is on the remote PATH.
 
 ## Install
 
@@ -88,7 +88,7 @@ swift build && .build/debug/PairSync
 
 ### Standalone App Bundle
 
-Build a proper `.app` that runs independently (universal arm64 + x86_64 when Xcode is installed, signed ad hoc or with `$CODESIGN_IDENTITY`):
+Build a proper `.app` that runs independently (arm64, signed ad hoc or with `$CODESIGN_IDENTITY`):
 
 ```bash
 ./Scripts/build-app.sh

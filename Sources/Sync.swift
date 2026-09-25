@@ -87,9 +87,9 @@ func rsyncArguments(mode: SyncMode, from source: SyncEndpoint, items: [String],
     return arguments + sources.map(source.rsyncPath) + [destination.rsyncPath(withSlash(destination.dir))]
 }
 
-/// rsync 3.x from Homebrew or MacPorts. The system's /usr/bin/rsync (openrsync, or 2.6.9
-/// before macOS 15) lacks --info, so it is only a last resort.
-let rsyncTool = ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync", "/opt/local/bin/rsync"]
+/// rsync 3.x from Homebrew or MacPorts. macOS's own /usr/bin/rsync is openrsync, which
+/// lacks --info, so it is only a last resort.
+let rsyncTool = ["/opt/homebrew/bin/rsync", "/opt/local/bin/rsync"]
     .first(where: FileManager.default.isExecutableFile) ?? "/usr/bin/rsync"
 
 private func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }

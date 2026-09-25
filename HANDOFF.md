@@ -9,15 +9,16 @@ Current state of the `revamp` branch (branched from `main` at `c0823d5`, 0.6.1).
 
 ## Verified
 - Everything the tests cover on macOS 27 / Apple Silicon: local and SSH listing, Force/Slurp both directions over SSH, the safety checks, and log streaming with large output.
-- `./Scripts/build-app.sh` makes a universal, ad hoc signed bundle that passes `codesign --verify --deep --strict` and launches.
+- `./Scripts/build-app.sh` makes an arm64, ad hoc signed bundle that passes `codesign --verify --deep --strict` and launches.
 
 ## Not verified yet (needs a person)
 1. **The GUI itself.** No automated UI check was possible. Run `./Scripts/build-app.sh && open dist/PairSync.app`, then try:
    - Force with a selection, and a whole-folder Force with Preview
    - SSH connect (including a bad host, to see the error), then Disconnect
    - ⇧⌘. (hidden files), Move to Trash, and the Light/Dark/System themes
-2. **Intel Macs and macOS 14.** The binary is universal, but it was only run on Apple Silicon with macOS 27.
-3. **Real remote hosts.** Tests used a throwaway sshd on 127.0.0.1 (an openrsync server and Homebrew rsync 3.5.1). Try one Linux server before release.
+2. **A real remote Mac.** Tests used a throwaway sshd on 127.0.0.1 (an openrsync server and Homebrew rsync 3.5.1). Try one other Mac before release.
+
+Platform: macOS 27+ on Apple Silicon only (Intel and older macOS dropped deliberately).
 
 ## Open decisions
 - **Release:** bump `VERSION` in `Scripts/build-app.sh`, then move CHANGELOG *Unreleased* under it.
