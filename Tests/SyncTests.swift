@@ -28,6 +28,12 @@ final class SyncArgumentTests: XCTestCase {
         XCTAssertFalse(noRsync.contains { $0.hasPrefix("--rsync-path") })
     }
 
+    func testRemoteWildcardsAreEscaped() {
+        let host = RemoteHost("me@server")!
+        XCTAssertEqual(host.rsyncPath("/srv/a b/c\\d"), "me@server:/srv/a b/c\\d", "no wildcard: backslash is literal")
+        XCTAssertEqual(host.rsyncPath("/srv/x[1]/star*?\\"), "me@server:/srv/x\\[1\\]/star\\*\\?\\\\")
+    }
+
     func testRemoteToRemoteIsRefused() {
         XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: remote("/a"), items: [], to: remote("/b")))
     }
@@ -44,6 +50,10 @@ final class SyncArgumentTests: XCTestCase {
         XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: local("/p"), items: ["/p/a"], to: local("/p/")))
         XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: local("/p"), items: ["/p/a"], to: local("/p/a/deep")))
         XCTAssertNoThrow(try rsyncArguments(mode: .force, from: local("/p/sub"), items: ["/p/sub/a"], to: local("/p")))
+        // Force of /p/sub/sub into /p would land on /p/sub, the source, and --delete would empty it.
+        XCTAssertThrowsError(try rsyncArguments(mode: .force, from: local("/p/sub"), items: ["/p/sub/sub"], to: local("/p")))
+        XCTAssertThrowsError(try rsyncArguments(mode: .force, from: local("/p/sub/deep"), items: ["/p/sub/deep/sub"], to: local("/p")))
+        XCTAssertNoThrow(try rsyncArguments(mode: .slurp, from: local("/p/sub"), items: ["/p/sub/sub"], to: local("/p")))
         XCTAssertNoThrow(try rsyncArguments(mode: .force, from: local("/p/ab"), items: [], to: local("/p/a")))
     }
 

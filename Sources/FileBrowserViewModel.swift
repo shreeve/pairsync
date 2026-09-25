@@ -72,6 +72,7 @@ final class FileBrowserViewModel: ObservableObject {
                 selection.formIntersection(listed.map(\.id))
             case .failure(let error):
                 items = []
+                selection = []
                 loadError = error.localizedDescription
             }
         }
@@ -110,6 +111,7 @@ final class FileBrowserViewModel: ObservableObject {
                 localPath = path
                 remoteHome = home
                 remote = host
+                selection = []
                 open(home)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -128,6 +130,7 @@ final class FileBrowserViewModel: ObservableObject {
     func disconnect() {
         remote = nil
         connectError = nil
+        selection = []
         open(localPath)
     }
 

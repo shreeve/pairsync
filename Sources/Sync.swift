@@ -44,7 +44,7 @@ struct SyncEndpoint {
     var dir: String
 
     /// `path` as rsync names it: `host:path` when remote.
-    func rsyncPath(_ path: String) -> String { host.map { "\($0.name):\(path)" } ?? path }
+    func rsyncPath(_ path: String) -> String { host.map { $0.rsyncPath(path) } ?? path }
 }
 
 /// rsync arguments that copy `items` (paths inside `source.dir`) into `destination.dir`,
@@ -69,6 +69,10 @@ func rsyncArguments(mode: SyncMode, from source: SyncEndpoint, items: [String],
             throw UserError("The source and destination are the same folder.")
         } else if let item = items.first(where: { isWithin(dest, resolved($0)) }) {
             throw UserError("Can't copy \"\((item as NSString).lastPathComponent)\" into itself.")
+        } else if mode == .force,
+                  let item = items.first(where: { isWithin(src, withSlash(dest) + ($0 as NSString).lastPathComponent) }) {
+            // e.g. /code/app/app into /code: its copy would land on /code/app, and --delete would empty it.
+            throw UserError("Forcing \"\((item as NSString).lastPathComponent)\" here would replace the folder it comes from and delete its contents.")
         }
     }
 
@@ -172,8 +176,9 @@ final class SyncManager: ObservableObject {
     }
 
     func cancel() {
+        guard let process, process.isRunning else { return }
         cancelled = true
-        process?.terminate()
+        process.terminate()
     }
 
     func clearLogs() { logs.removeAll() }

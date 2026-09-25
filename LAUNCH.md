@@ -16,7 +16,6 @@ dist/AppName.app/
     ├── Info.plist          ← Required: app metadata
     ├── MacOS/
     │   └── AppName         ← The compiled binary
-    ├── PkgInfo             ← Optional but standard: "APPL????"
     └── Resources/
         └── AppIcon.icns    ← Optional: app icon
 ```
@@ -59,15 +58,15 @@ mkdir -p dist/AppName.app/Contents/MacOS
 mkdir -p dist/AppName.app/Contents/Resources
 
 # 3. Copy binary
-cp .build/release/AppName dist/AppName.app/Contents/MacOS/
+cp "$(swift build -c release --show-bin-path)/AppName" dist/AppName.app/Contents/MacOS/
 
 # 4. Create Info.plist (see above)
 cat > dist/AppName.app/Contents/Info.plist << 'EOF'
 ... (plist content) ...
 EOF
 
-# 5. Create PkgInfo (optional)
-echo -n "APPL????" > dist/AppName.app/Contents/PkgInfo
+# 5. Sign the bundle (ad hoc) so Info.plist and resources are sealed with the binary
+codesign --force --sign - dist/AppName.app
 
 # 6. Launch
 open dist/AppName.app

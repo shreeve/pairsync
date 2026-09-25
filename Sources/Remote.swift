@@ -74,16 +74,20 @@ func shellQuote(_ s: String) -> String {
 // MARK: - SSH
 
 enum SSH {
+    /// Prepended to `options`; tests use it to point ssh at their own config file.
+    static var extraOptions: [String] = []
+
     /// Options for every ssh and rsync connection. There is no terminal to prompt on, so
     /// never ask and fail fast. Connections to a host share one multiplexed master, so
-    /// each directory listing costs a round trip instead of a full handshake.
-    static var options: [String] = {
-        var options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"]
+    /// each directory listing costs a round trip instead of a full handshake. The socket
+    /// directory is checked each time, since /tmp can be cleaned while the app runs.
+    static var options: [String] {
+        var options = extraOptions + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"]
         if let dir = controlDirectory {
             options += ["-o", "ControlMaster=auto", "-o", "ControlPath=\(dir)/%C", "-o", "ControlPersist=60"]
         }
         return options
-    }()
+    }
 
     /// rsync's `-e` value. rsync splits it on whitespace, which the options never contain.
     static var rsh: String { (["ssh"] + options).joined(separator: " ") }
@@ -134,15 +138,29 @@ struct RemoteHost: Equatable {
     /// Lists `dir` with rsync, which reports exact dates and escapes odd bytes unambiguously.
     /// `-k` shows symlinked folders as folders.
     func list(_ dir: String) async throws -> [FileItem] {
+        guard rsyncTool != "/usr/bin/rsync" else {
+            throw UserError("Browsing remote folders needs rsync 3 on this Mac: brew install rsync")
+        }
         var arguments = ["--list-only", "--no-h", "-k", "-e", SSH.rsh]
         if let rsyncPath { arguments.append("--rsync-path=\(rsyncPath)") }
-        let result = await runTool(rsyncTool, arguments + ["\(name):\(dir.hasSuffix("/") ? dir : dir + "/")"])
-        let items = Self.parseListing(result.out, in: dir)
-        // 23/24: some entries (like dangling symlinks) couldn't be read; show the rest.
-        guard result.status == 0 || [23, 24].contains(result.status) && !items.isEmpty else {
+        let result = await runTool(rsyncTool, arguments + [self.rsyncPath(dir.hasSuffix("/") ? dir : dir + "/")])
+        // 23/24: some entries (like dangling symlinks) couldn't be read; the folder itself
+        // was, since its "." line came through. Show the rest.
+        guard result.status == 0 || [23, 24].contains(result.status) && !result.out.isEmpty else {
             throw UserError(result.failure)
         }
-        return items
+        return Self.parseListing(result.out, in: dir)
+    }
+
+    /// `host:path` for rsync. The remote side expands `*`, `?` and `[`, so a path with any of
+    /// them has those and `\` escaped; without them a `\` is already literal.
+    func rsyncPath(_ path: String) -> String {
+        guard path.contains(where: { "*?[".contains($0) }) else { return "\(name):\(path)" }
+        let escaped = path.reduce(into: "") { out, c in
+            if "\\*?[]".contains(c) { out.append("\\") }
+            out.append(c)
+        }
+        return "\(name):\(escaped)"
     }
 
     func remove(_ path: String) async throws {

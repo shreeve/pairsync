@@ -12,7 +12,7 @@ final class RemoteTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let name = env["PAIRSYNC_TEST_HOST"] else { throw XCTSkip("set PAIRSYNC_TEST_HOST or run Scripts/test-remote.sh") }
         if let config = env["PAIRSYNC_TEST_SSH_CONFIG"], !Self.configured {
-            SSH.options = ["-F", config] + SSH.options
+            SSH.extraOptions = ["-F", config]
             Self.configured = true
         }
         host = try XCTUnwrap(RemoteHost(name))
@@ -50,6 +50,38 @@ final class RemoteTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/" + name), name)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: NSHomeDirectory()), "quoting kept rm away from $HOME")
+    }
+
+    func testWildcardNamesDoNotMatchSiblings() async throws {
+        let root = try temporaryDirectory()
+        let fm = FileManager.default
+        for dir in ["x[1]", "x1", "star*", "starfish"] { try fm.createDirectory(atPath: "\(root)/r/\(dir)", withIntermediateDirectories: true) }
+        try Data().write(to: URL(fileURLWithPath: root + "/r/x1/in-x1"))
+        try Data().write(to: URL(fileURLWithPath: root + "/r/starfish/fish"))
+
+        let listed = try await host.list(root + "/r/x[1]")
+        XCTAssertEqual(listed.map(\.name), [], "listed x1 instead")
+
+        let manager = await SyncManager()
+        func sync(_ args: [String]) async -> Bool {
+            await withCheckedContinuation { done in
+                Task { @MainActor in manager.run(args, title: "test") { done.resume(returning: $0) } }
+            }
+        }
+        try fm.createDirectory(atPath: root + "/local", withIntermediateDirectories: true)
+        try Data().write(to: URL(fileURLWithPath: root + "/local/new"))
+        let push = try rsyncArguments(mode: .force, from: SyncEndpoint(dir: root + "/local"), items: [],
+                                      to: SyncEndpoint(host: host, dir: root + "/r/x[1]"))
+        let pushed = await sync(push)
+        XCTAssertTrue(pushed)
+        XCTAssertTrue(fm.fileExists(atPath: root + "/r/x[1]/new"))
+        XCTAssertTrue(fm.fileExists(atPath: root + "/r/x1/in-x1"), "Force deleted from a sibling")
+
+        let pull = try rsyncArguments(mode: .slurp, from: SyncEndpoint(host: host, dir: root + "/r"),
+                                      items: [root + "/r/star*"], to: SyncEndpoint(dir: root + "/back"))
+        let pulled = await sync(pull)
+        XCTAssertTrue(pulled)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root + "/back"), ["star*"])
     }
 
     func testMissingFolderReportsTheReason() async throws {

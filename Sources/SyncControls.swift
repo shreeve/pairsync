@@ -80,7 +80,8 @@ struct SyncControls: View {
     /// Syncs the selection, or asks first when nothing is selected (the whole folder).
     private func start(_ mode: SyncMode) {
         guard !syncManager.isSyncing else { return }
-        if browsers.0.selection.isEmpty {
+        // What run() will actually sync: selected items still in the listing.
+        if browsers.0.selectedItems.isEmpty {
             pendingMode = mode
             confirmingFolderSync = true
         } else {
