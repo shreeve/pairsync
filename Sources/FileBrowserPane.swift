@@ -1,12 +1,17 @@
 import SwiftUI
 
+extension Side {
+    func identifier(_ name: String) -> String { "\(rawValue.lowercased()).\(name)" }
+}
+
 struct FileBrowserPane: View {
     @Environment(Workspace.self) private var workspace
     let side: Side
-    @FocusState private var hostFocused: Bool
+    let focus: WorkspaceFocusBinding
 
     private var pane: FileBrowserViewModel { workspace.browser(side) }
     private var isSource: Bool { workspace.source === pane }
+    private var otherPane: FileBrowserViewModel { workspace.browser(side == .left ? .right : .left) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,33 +20,8 @@ struct FileBrowserPane: View {
             Divider()
             breadcrumbs
             Divider()
-            Group {
-                if pane.isLoading {
-                    ProgressView("Loading folder…")
-                } else if let error = pane.loadError {
-                    ContentUnavailableView {
-                        Label("Can't open folder", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(error).textSelection(.enabled)
-                    } actions: {
-                        Button("Try Again") { pane.refresh() }
-                    }
-                } else if pane.visibleItems.isEmpty {
-                    if pane.hiddenCount > 0 {
-                        ContentUnavailableView {
-                            Label("No visible items", systemImage: "eye.slash")
-                        } actions: {
-                            Button("Show Hidden Files") { workspace.showHidden = true }
-                        }
-                    } else {
-                        ContentUnavailableView("Empty folder", systemImage: "folder")
-                    }
-                } else {
-                    FileList(pane: pane, side: side)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .disabled(pane.editingConnection)
+            FileList(pane: pane, side: side, focus: focus)
+                .disabled(pane.editingConnection)
             Divider()
             footer
         }
@@ -55,6 +35,18 @@ struct FileBrowserPane: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(side.rawValue) pane, \(isSource ? "source" : "destination")")
+        .accessibilityIdentifier(side.identifier("pane"))
+        .onChange(of: pane.editingConnection) {
+            if !pane.editingConnection { focus.wrappedValue = .files(side) }
+        }
+        .onChange(of: pane.connectError) {
+            guard let error = pane.connectError else { return }
+            focus.wrappedValue = .address(side)
+            announce(error.localizedDescription)
+        }
+        .onChange(of: pane.loadError) {
+            if let message = pane.loadError { announce("\(side.rawValue) pane. \(message)") }
+        }
     }
 
     private var header: some View {
@@ -62,6 +54,7 @@ struct FileBrowserPane: View {
             Image(systemName: pane.remote == nil ? "desktopcomputer" : "server.rack")
                 .font(.title2)
                 .foregroundStyle(pane.remote == nil ? Color.secondary : .green)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(isSource ? "Source" : "Destination")
                     .font(.caption.weight(.medium))
@@ -69,6 +62,7 @@ struct FileBrowserPane: View {
                 Text(pane.remote?.name ?? "This Mac")
                     .font(.headline).lineLimit(1).truncationMode(.middle)
                     .help(pane.endpoint.label.displayPath)
+                    .accessibilityIdentifier(side.identifier("host"))
             }
             Spacer()
             HStack(spacing: 12) {
@@ -87,12 +81,14 @@ struct FileBrowserPane: View {
                     pane.cancelConnect()
                 } else {
                     pane.beginConnection()
-                    hostFocused = true
                 }
             }
+            .keyboardShortcut("k", modifiers: [.command, side == .left ? .shift : .option])
             .help(pane.remote == nil ? "Connect to a remote host" : "Return to the previous local folder")
+            .accessibilityLabel("\(pane.remote == nil ? "SSH" : "Disconnect"), \(side.rawValue) pane")
+            .accessibilityIdentifier(side.identifier("ssh"))
             .controlSize(.small)
-            .disabled(pane.isConnecting)
+            .disabled(pane.isConnecting || otherPane.editingConnection)
         }
         .padding(.horizontal, 14)
         .frame(height: 58)
@@ -100,6 +96,7 @@ struct FileBrowserPane: View {
 
     private func icon(_ name: String, _ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { Label(title, systemImage: name).labelStyle(.iconOnly) }
+            .accessibilityLabel("\(title), \(side.rawValue) pane")
             .help(title).disabled(disabled)
     }
 
@@ -119,20 +116,29 @@ struct FileBrowserPane: View {
             HStack {
                 TextField("user@host or SSH alias", text: $pane.hostInput)
                     .font(.body.monospaced())
-                    .focused($hostFocused)
+                    .focused(focus, equals: .address(side))
+                    .accessibilityLabel("SSH address, \(side.rawValue) pane")
+                    .accessibilityIdentifier(side.identifier("address"))
+                    .task {
+                        // Wait until the new text field joins the window's focus chain.
+                        await Task.yield()
+                        if !Task.isCancelled { focus.wrappedValue = .address(side) }
+                    }
                     .onSubmit { pane.connect() }
                     .disabled(pane.isConnecting)
                 if pane.isConnecting {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).accessibilityLabel("Connecting")
                 } else {
                     Button("Connect") { pane.connect() }
+                        .accessibilityIdentifier(side.identifier("connect"))
                         .disabled(pane.hostInput.isEmpty)
                 }
                 Button("Cancel", action: pane.cancelConnect)
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(side.identifier("cancel"))
             }
             if let error = pane.connectError {
-                Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled)
+                ConnectionErrorView(issue: error, side: side)
             }
         }
         .controlSize(.small)
@@ -147,12 +153,16 @@ struct FileBrowserPane: View {
                     ForEach(pane.breadcrumbs, id: \.path) { crumb in
                         if crumb.path != "/" {
                             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
                         Button { pane.open(crumb.path) } label: {
                             Text(crumb.name.displayPath).lineLimit(1).fontWeight(crumb.path == pane.path ? .semibold : .regular)
                         }
                         .buttonStyle(.plain)
                         .help(crumb.path.displayPath)
+                        .accessibilityLabel(crumb.path == "/" ? "Root folder" : crumb.name == "~" && crumb.path == pane.home
+                                            ? "Home folder" : crumb.name.displayPath)
+                        .accessibilityAddTraits(crumb.path == pane.path ? .isSelected : [])
                         .id(crumb.path)
                     }
                 }
@@ -171,6 +181,7 @@ struct FileBrowserPane: View {
         HStack(spacing: 10) {
             Text(pane.visibleItems.count == 1 ? "1 item" : "\(pane.visibleItems.count) items")
                 .foregroundStyle(.secondary)
+                .accessibilityIdentifier(side.identifier("count"))
             if pane.hiddenCount > 0 {
                 Button("\(pane.hiddenCount) hidden") { workspace.showHidden = true }
                     .help("Show hidden files")
@@ -181,10 +192,15 @@ struct FileBrowserPane: View {
                     .help("The previous selection is no longer visible. Clear it to sync the entire folder.")
             } else if !pane.selection.isEmpty {
                 Text("\(pane.selection.count) selected").fontWeight(.medium)
+                    .accessibilityIdentifier(side.identifier("selected"))
             }
-            Button("All", action: pane.selectAll).disabled(pane.visibleItems.isEmpty)
+            Button("All", action: pane.selectAll)
+                .accessibilityLabel("Select all, \(side.rawValue) pane")
+                .disabled(pane.visibleItems.isEmpty)
             if !pane.selectionNeedsReview {
-                Button("None", action: pane.deselectAll).disabled(pane.selection.isEmpty)
+                Button("None", action: pane.deselectAll)
+                    .accessibilityLabel("Deselect all, \(side.rawValue) pane")
+                    .disabled(pane.selection.isEmpty)
             }
         }
         .font(.callout)
@@ -193,5 +209,39 @@ struct FileBrowserPane: View {
         .padding(.horizontal, 14)
         .frame(height: 34)
         .disabled(!pane.isReady)
+    }
+}
+
+private struct ConnectionErrorView: View {
+    let issue: SSHConnectionIssue
+    let side: Side
+    @State private var showDetails = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(issue.title).fontWeight(.semibold).lineLimit(2).truncationMode(.middle)
+                Text(issue.guidance).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(side.identifier("issue"))
+            Spacer(minLength: 0)
+            if !issue.detail.isEmpty {
+                Button("Details") { showDetails = true }
+                    .accessibilityLabel("SSH details")
+                    .accessibilityIdentifier(side.identifier("details"))
+                    .popover(isPresented: $showDetails) {
+                        ScrollView {
+                            Text(issue.detail).font(.callout.monospaced()).textSelection(.enabled)
+                        }
+                        .frame(width: 380, height: 160)
+                        .padding(14)
+                    }
+            }
+        }
+        .font(.callout)
     }
 }

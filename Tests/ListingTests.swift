@@ -65,6 +65,39 @@ final class ListingTests: XCTestCase {
         XCTAssertEqual(RemoteHost("myalias")?.name, "myalias")
     }
 
+    func testSSHIssuesOfferGuidanceAndPreserveTheDiagnostic() throws {
+        let cases: [(String, SSHConnectionIssue.Reason, String)] = [
+            ("ssh: Could not resolve hostname laptop: nodename nor servname provided, or not known", .name, "Sharing"),
+            ("Host key verification failed.", .unknownKey, "fingerprint"),
+            ("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.", .changedKey, "Stop"),
+            ("WARNING: REVOKED HOST KEY DETECTED!", .changedKey, "Stop"),
+            ("alex@laptop: Permission denied (publickey).", .login, "username"),
+            ("ssh: connect to host laptop port 22: Connection refused", .refused, "Remote Login"),
+            ("ssh: connect to host laptop port 22: Operation timed out", .unreachable, "network"),
+            ("Connection reset by peer", .disconnected, "destination"),
+            ("Bad configuration option", .other, "Terminal")
+        ]
+        for (message, reason, hint) in cases {
+            let result = ToolResult(status: 255, out: "", err: message + "\n")
+            XCTAssertThrowsError(try result.sshOutput(for: "laptop", connecting: true)) { error in
+                let issue = error as? SSHConnectionIssue
+                XCTAssertEqual(issue?.reason, reason, message)
+                XCTAssertEqual(issue?.detail, message)
+                XCTAssertTrue(error.localizedDescription.contains(hint))
+                XCTAssertTrue(error.localizedDescription.contains("laptop"))
+            }
+        }
+        for diagnostic in ["stat: report: Permission denied", "rsync: opendir failed: Permission denied (13)"] {
+            let denied = ToolResult(status: 1, out: "", err: diagnostic)
+            XCTAssertThrowsError(try denied.sshOutput(for: "laptop")) { error in
+                XCTAssertTrue(error is UserError)
+                XCTAssertEqual(error.localizedDescription, diagnostic)
+            }
+        }
+        let success = ToolResult(status: 0, out: "listing", err: "Connection closed by peer")
+        XCTAssertEqual(try success.sshOutput(for: "laptop"), "listing")
+    }
+
     func testLocalListingIncludesHiddenAndOpensFolderLinks() async throws {
         let dir = try temporaryDirectory()
         try FileManager.default.createDirectory(atPath: dir + "/folder", withIntermediateDirectories: true)

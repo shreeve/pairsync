@@ -7,8 +7,10 @@ Use an Apple Silicon Mac with Swift 6 and the macOS 27 SDK. From the repository 
 ```sh
 ./Scripts/test-remote.sh -c release -Xswiftc -warnings-as-errors
 env -u CODESIGN_IDENTITY ./Scripts/build-app.sh --dmg
-open dist/PairSync.app
+./Scripts/test-window.swift
 ```
+
+The optional [window test](HANDOFF.md#test-the-packaged-window) requires a logged-in desktop and Accessibility access for your terminal. Run `open dist/PairSync.app` to try the app manually.
 
 Omit `--dmg` for an app-only build. With no identity set, the script signs the complete app ad hoc for local use. It checks the arm64 executable, validates the property list and signature, and verifies the image checksum. It also mounts the DMG read-only, checks the enclosed app's signature, compares its executable with the built copy and verifies the Applications link. It ejects the image before placing the outputs under `dist/` and writing the SHA-256 checksum to a companion `.dmg.sha256` file.
 

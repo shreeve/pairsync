@@ -58,6 +58,21 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(try ws.left.scope(), .selection(["café"]))
     }
 
+    func testKeyboardSelectionRejectsStaleRowPositions() async throws {
+        let ws = try await workspace()
+        let first = try XCTUnwrap(ws.left.visibleItems.first)
+        ws.left.toggle(first, at: -1)
+        ws.left.toggle(first, at: 1)
+        ws.showHidden = true
+        XCTAssertNotEqual(ws.left.visibleItems[0], first)
+        ws.left.toggle(first, at: 0)
+        XCTAssertTrue(ws.left.selection.isEmpty)
+        ws.left.toggle(first, at: 1)
+        XCTAssertEqual(try ws.left.scope(), .selection(["café"]))
+        ws.left.toggle(first, at: 1)
+        XCTAssertTrue(ws.left.selection.isEmpty)
+    }
+
     func testLostSelectionNeverExpandsToEntireFolder() async throws {
         let ws = try await workspace()
         ws.showHidden = true
@@ -89,7 +104,9 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(ws.canPreview)
         ws.right.hostInput = "-invalid"
         ws.right.connect()
-        XCTAssertNotNil(ws.right.connectError)
+        XCTAssertEqual(ws.right.connectError?.reason, .address)
+        ws.right.hostInput = "valid"
+        XCTAssertNil(ws.right.connectError)
         ws.preview(.slurp, direction: .rightToLeft)
         XCTAssertFalse(ws.isWorking)
         XCTAssertFalse(ws.canPreview)

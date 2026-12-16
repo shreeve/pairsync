@@ -201,7 +201,7 @@ final class Workspace {
                 let messages = isError ? lines : lines.map { line in
                     guard let change = try? FileChange(line[...]) else { return line }
                     let kind = change.kind == .add && replacements.contains(change.path) ? .replace : change.kind
-                    return "\(kind.rawValue)  \(change.path.displayPath)"
+                    return "\(kind.rawValue)  \(change.displayPath)"
                 }
                 await self.receive(messages, isError: isError)
             }

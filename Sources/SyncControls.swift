@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SyncControls: View {
     @Environment(Workspace.self) private var workspace
+    let focus: WorkspaceFocusBinding
 
     var body: some View {
         VStack(spacing: 20) {
@@ -16,7 +17,9 @@ struct SyncControls: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .accessibilityIdentifier("direction")
                 Text(workspace.direction.label).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("directionLabel")
             }
 
             Divider()
@@ -39,6 +42,9 @@ struct SyncControls: View {
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Preview \(mode.rawValue) \(workspace.direction.label)")
+                    .accessibilityIdentifier("preview.\(mode.rawValue)")
+                    .accessibilityHint(mode.description)
+                    .focused(focus, equals: .preview(mode))
                     .help(mode.description)
                     .disabled(!workspace.canPreview)
                 }

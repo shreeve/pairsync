@@ -1,27 +1,37 @@
 import SwiftUI
 
+/// Search the escaped names people actually see. A newer keystroke cancels
+/// the previous pass without touching the immutable plan being reviewed.
+struct PreviewFilter: Equatable, Sendable {
+    var kind: FileChange.Kind?
+    var search = ""
+    var isActive: Bool { kind != nil || !search.isEmpty }
+
+    func matching(_ changes: [FileChange]) async throws -> [FileChange] {
+        try changes.filter { change in
+            try Task.checkCancellation()
+            return (kind == nil || kind == change.kind) &&
+                   (search.isEmpty || change.displayPath.localizedCaseInsensitiveContains(search))
+        }
+    }
+}
+
 struct PreviewSheet: View {
     @Environment(Workspace.self) private var workspace
     let review: Review
-    @State private var filter: FileChange.Kind?
-    @State private var search = ""
+    @State private var filter = PreviewFilter()
+    @State private var results: (filter: PreviewFilter, changes: [FileChange])?
     @State private var showSelection = false
+    @FocusState private var searching: Bool
+    @AccessibilityFocusState private var readingTitle: Bool
 
     private var preview: SyncPreview { review.preview }
     private var plan: SyncPlan { preview.plan }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                if let point = review.undo {
-                    Image(systemName: "arrow.uturn.backward").font(.title)
-                    Text("Undo Last Sync").font(.title2.bold())
-                    Text(point.created.formatted()).foregroundStyle(.secondary)
-                } else {
-                    Image(systemName: plan.mode.icon).foregroundStyle(plan.mode.tint).font(.title)
-                    Text("\(plan.mode.rawValue) preview").font(.title2.bold())
-                    Text("· \(plan.direction.label)").foregroundStyle(.secondary)
-                }
+            HStack {
+                title
                 Spacer()
                 scope
             }
@@ -43,6 +53,7 @@ struct PreviewSheet: View {
                 if preview.hasDestructiveChanges {
                     Label("Deletions and replacements bypass the Trash.", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red).fontWeight(.medium)
+                        .accessibilityIdentifier("review.warning")
                 }
                 if plan.isUndo {
                     Text("Restore saved files and remove items added by that sync. Other paths are excluded.")
@@ -63,15 +74,17 @@ struct PreviewSheet: View {
 
             Divider()
             HStack {
-                if !preview.changes.isEmpty && (filter != nil || !search.isEmpty) {
-                    Text("Filters only change this view. All \(preview.changes.count) changes will apply.")
+                if !preview.changes.isEmpty && filter.isActive {
+                    Text("Filters only change this view. \(applyScope)")
                         .foregroundStyle(.secondary).font(.callout)
+                        .accessibilityIdentifier("review.scopeNotice")
                 } else {
                     Text("No changes made yet").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button(preview.changes.isEmpty ? "Close" : "Cancel") { workspace.dismissReview() }
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("review.cancel")
                 if !preview.changes.isEmpty {
                     Button(actionTitle,
                            role: preview.hasDestructiveChanges || plan.mode == .force ? .destructive : nil) {
@@ -79,11 +92,61 @@ struct PreviewSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(preview.hasDestructiveChanges || plan.mode == .force ? .red : .accentColor)
+                    .accessibilityIdentifier("review.apply")
+                    .accessibilityLabel("\(actionTitle). \(applyScope) \(risk)")
                 }
             }
         }
         .padding(22)
         .frame(width: 730, height: 570)
+        .task {
+            if !preview.changes.isEmpty { searching = true }
+            // Let keyboard focus settle before introducing the review to VoiceOver.
+            await Task.yield()
+            if !Task.isCancelled { readingTitle = true }
+        }
+        .onKeyPress(keys: ["f"]) { press in
+            guard press.modifiers == .command, !preview.changes.isEmpty else { return .ignored }
+            searching = true
+            return .handled
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: 10) {
+            if let point = review.undo {
+                Image(systemName: "arrow.uturn.backward").font(.title)
+                Text("Undo Last Sync").font(.title2.bold())
+                Text(point.created.formatted()).foregroundStyle(.secondary)
+            } else {
+                Image(systemName: plan.mode.icon).foregroundStyle(plan.mode.tint).font(.title)
+                Text("\(plan.mode.rawValue) preview").font(.title2.bold())
+                Text("· \(plan.direction.label)").foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(summary)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("review.title")
+        .accessibilityFocused($readingTitle)
+    }
+
+    private var applyScope: String {
+        preview.changes.count == 1 ? "One change will apply." : "All \(preview.changes.count.formatted()) changes will apply."
+    }
+
+    private var risk: String {
+        if preview.hasDestructiveChanges { return "Deletions and replacements bypass the Trash." }
+        return preview.counts[.update] != nil ? "Matching files will be overwritten." : ""
+    }
+
+    private var summary: String {
+        let title = plan.isUndo ? "Undo Last Sync" : "\(plan.mode.rawValue) preview. \(plan.direction.label)"
+        let counts = FileChange.Kind.allCases.compactMap { kind in
+            preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
+        }
+        if counts.isEmpty { return "\(title). No changes needed." }
+        return "\(title). \(plan.scope.label). \(counts.joined(separator: ", ")). \(risk)"
     }
 
     private var actionTitle: String {
@@ -110,18 +173,19 @@ struct PreviewSheet: View {
 
     private func endpoint(_ label: String, _ endpoint: SyncEndpoint) -> some View {
         GridRow {
-            Text(label).foregroundStyle(.secondary)
+            Text(label).foregroundStyle(.secondary).accessibilityHidden(true)
             Text(endpoint.label.displayPath).font(.callout.monospaced()).lineLimit(3).truncationMode(.middle)
                 .help(endpoint.label.displayPath)
+                .accessibilityIdentifier("review.\(label.lowercased())")
+                .accessibilityLabel("\(label) \(endpoint.label.displayPath)")
         }
     }
 
     private var changeList: some View {
-        let changes = filter == nil && search.isEmpty ? preview.changes : preview.changes.filter {
-            (filter == nil || $0.kind == filter) && (search.isEmpty || $0.path.displayPath.localizedCaseInsensitiveContains(search))
-        }
+        let pending = filter.isActive && results?.filter != filter
+        let changes = filter.isActive ? results?.changes ?? [] : preview.changes
         return VStack(spacing: 8) {
-            Picker("Show changes", selection: $filter) {
+            Picker("Show changes", selection: $filter.kind) {
                 Text("All \(preview.changes.count)").tag(nil as FileChange.Kind?)
                 ForEach(FileChange.Kind.allCases, id: \.self) { kind in
                     if let count = preview.counts[kind] {
@@ -131,17 +195,29 @@ struct PreviewSheet: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            TextField("Filter paths", text: $search)
-                .textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("review.kinds")
+            HStack {
+                TextField("Filter paths", text: $filter.search)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($searching)
+                    .accessibilityLabel("Filter paths")
+                    .accessibilityHint("Only filters this view. \(applyScope)")
+                    .accessibilityIdentifier("review.filter")
+                if filter.isActive {
+                    Text(pending ? "Filtering…" : "\(changes.count.formatted()) shown")
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("review.matches")
+                }
+            }
             List(changes.indices, id: \.self) { index in
                 let change = changes[index]
                 HStack(spacing: 12) {
                     Label(change.kind.rawValue, systemImage: change.kind.symbol)
                         .foregroundStyle(change.kind.tint)
                         .frame(width: 104, alignment: .leading)
-                    Text(change.path.displayPath)
+                    Text(change.displayPath)
                         .lineLimit(1).truncationMode(.middle)
-                        .help(change.path.displayPath).textSelection(.enabled)
+                        .help(change.displayPath).textSelection(.enabled)
                     Spacer()
                     if change.isLink {
                         Text("Link").foregroundStyle(.secondary)
@@ -151,11 +227,24 @@ struct PreviewSheet: View {
                     }
                 }
                 .font(.callout)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(change.kind.rawValue) \(change.displayPath)")
+                .accessibilityValue(change.isLink ? "Link" : change.isDirectory ? "Folder" :
+                                    change.kind == .delete ? "File" : change.size.formattedFileSize)
+                .accessibilityAddTraits(.isStaticText)
             }
             .listStyle(.bordered)
+            .accessibilityIdentifier("review.changes")
+            .opacity(pending ? 0.4 : 1)
+            .accessibilityHidden(pending)
             .overlay {
-                if changes.isEmpty { Text("No matching paths").foregroundStyle(.secondary) }
+                if changes.isEmpty && !pending { Text("No matching paths").foregroundStyle(.secondary) }
             }
+        }
+        .task(id: filter) { [filter] in
+            guard filter.isActive else { results = nil; return }
+            guard let matches = try? await filter.matching(preview.changes), !Task.isCancelled else { return }
+            results = (filter, matches)
         }
     }
 }

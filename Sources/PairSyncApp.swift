@@ -22,6 +22,7 @@ struct PairSyncApp: App {
 
 struct PairSyncCommands: Commands {
     @Bindable var workspace: Workspace
+    @FocusedValue(\.paneFocus) private var paneFocus
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
@@ -36,6 +37,14 @@ struct PairSyncCommands: Commands {
             Divider()
         }
         CommandMenu("Selection") {
+            ForEach([Side.left, .right], id: \.self) { side in
+                Button("Focus \(side.rawValue) Pane") {
+                    paneFocus?.wrappedValue = workspace.browser(side).editingConnection ? .address(side) : .files(side)
+                }
+                    .keyboardShortcut(side == .left ? "1" : "2")
+                    .disabled(workspace.locked || paneFocus == nil)
+            }
+            Divider()
             selection(.left, all: true)
             selection(.right, all: true)
             Divider()
@@ -50,6 +59,7 @@ struct PairSyncCommands: Commands {
             sync(.slurp, .rightToLeft)
             Divider()
             Button("Undo Last Sync…") { workspace.undoLastSync() }
+                .keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(workspace.locked || !workspace.hasUndo)
             Button("Show Recovery Files") { workspace.showRecoveryFiles() }
                 .disabled(workspace.locked)

@@ -44,7 +44,7 @@ PairSync uses rsync archive mode for both transfers and recovery. It copies sele
 
 Requires **Apple Silicon, macOS 27 or later and local rsync 3**. Install rsync with Homebrew (`brew install rsync`) or MacPorts (`sudo port install rsync`). PairSync checks `/opt/homebrew/bin/rsync` and `/opt/local/bin/rsync`. Apple's system rsync can act as a remote peer.
 
-For this branch, build from the repository root with Swift 6 and the macOS 27 SDK installed.
+Build from the repository root with Swift 6 and the macOS 27 SDK installed.
 
 ```sh
 ./Scripts/build-app.sh
@@ -63,6 +63,8 @@ ssh -o BatchMode=yes user@host true
 
 Click **SSH**, enter `user@host` or a `~/.ssh/config` alias, then press Return. Use an alias for a custom port or jump host. PairSync uses your keys and SSH configuration. It has no password prompt. **Disconnect** restores the previous local folder.
 
+If a name ending in `.local` fails, check the other Mac’s local hostname under **System Settings → General → Sharing**. A hostname can have a numeric suffix. For an unfamiliar host, confirm its fingerprint with the owner before trusting it. If the identity has changed, stop and investigate. **Details** shows the original message from SSH.
+
 The remote needs rsync and a POSIX shell with `stat` and `xargs -0`. PairSync looks for Homebrew or MacPorts rsync 3 first, then uses rsync on the remote PATH. Direct remote-to-remote copies are unsupported.
 
 Right-click an item to open, select or remove it. **Move to Trash** applies to individual local items. **Delete Permanently** on an SSH connection removes the remote item and its contents. Each requires confirmation.
@@ -74,12 +76,16 @@ Right-click an item to open, select or remove it. **Move to Trash** applies to i
 | Preview Force | ⇧⌘F | ⌥⌘F |
 | Preview Slurp | ⇧⌘S | ⌥⌘S |
 
-| Selection | Left pane | Right pane |
+| Browsing | Left pane | Right pane |
 | --- | --- | --- |
+| Focus pane | ⌘1 | ⌘2 |
+| Connect or disconnect SSH | ⇧⌘K | ⌥⌘K |
 | Select all visible items | ⇧⌘A | ⌥⌘A |
 | Deselect all | ⇧⌘N | ⌥⌘N |
 
-Use **⇧⌘.** to toggle hidden files, **⌘,** for Settings and **Esc** to dismiss a preview or cancel an active transfer. With a row focused, Space toggles selection and Return opens a folder.
+Use **↑** and **↓** to move without selecting, **Space** to toggle the current item, **Return** to open a folder and **⌘↑** to go up. **Home** and **End** jump to the first and last items. Each file list takes one Tab stop regardless of its size. With VoiceOver, use the file’s default action to toggle selection and the **Open folder** action to enter a directory.
+
+Use **⇧⌘.** to toggle hidden files, **⌘,** for Settings, **⌘F** to focus the filter in a preview and **⌥⌘Z** to review Undo Last Sync. **Esc** dismisses a preview or cancels an active transfer. A dismissed preview returns focus to its preview or undo button.
 
 ## Test
 
@@ -89,6 +95,6 @@ swift test                     # Local tests, skips SSH fixtures
 ./Scripts/test-remote.sh -c release -Xswiftc -warnings-as-errors
 ```
 
-The loopback script uses private temporary keys and a random port on 127.0.0.1. It needs no changes to Remote Login or your SSH configuration. See [HANDOFF.md](HANDOFF.md) for the architecture, a second-Mac smoke test and checks for changes to sync behavior.
+The loopback script uses private temporary keys and a random port on 127.0.0.1. It needs no changes to Remote Login or your SSH configuration. See [HANDOFF.md](HANDOFF.md) for the architecture, the packaged-window test and checks on a second Mac.
 
 [Changelog](CHANGELOG.md) · MIT license

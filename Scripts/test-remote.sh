@@ -52,14 +52,28 @@ done
 if [[ -z "$server" ]]; then cat "$dir/sshd.log" >&2; exit 1; fi
 
 echo "[127.0.0.1]:$port $(cat "$dir/host_key.pub")" > "$dir/known_hosts"
+echo "[localhost]:$port $(cat "$dir/host_key.pub")" >> "$dir/known_hosts"
+echo "[localhost]:$port $(cat "$dir/client_key.pub")" > "$dir/changed_hosts"
 cat > "$dir/ssh_config" <<EOF
 Host pairsync-test
   HostName 127.0.0.1
+  IdentityFile $dir/client_key
+Host pairsync-test-unknown
+  UserKnownHostsFile /dev/null
+Host pairsync-test-changed
+  UserKnownHostsFile $dir/changed_hosts
+Host pairsync-test-*
+  # Keep these negative checks off the authenticated control socket.
+  HostName localhost
+  AddressFamily inet
+  IdentityFile none
+  IdentityAgent none
+Host pairsync-test pairsync-test-*
   Port $port
   User $(id -un)
-  IdentityFile $dir/client_key
   IdentitiesOnly yes
   StrictHostKeyChecking yes
+  GlobalKnownHostsFile /dev/null
   UserKnownHostsFile $dir/known_hosts
   LogLevel ERROR
 EOF

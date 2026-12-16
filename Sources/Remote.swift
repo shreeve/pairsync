@@ -77,9 +77,9 @@ struct RemoteHost: Equatable, Sendable {
 
     private static let sessionProbe = #"/usr/sbin/sysctl -n kern.bootsessionuuid 2>/dev/null || uname -n"#
 
-    private func shell(_ script: String, input: Data? = nil) async throws -> String {
+    private func shell(_ script: String, input: Data? = nil, connecting: Bool = false) async throws -> String {
         let command = Command("/usr/bin/ssh", ssh.options + [name, "sh -c \(shellQuote(script))"], input: input)
-        return try await command.run().output()
+        return try await command.run().sshOutput(for: name, connecting: connecting)
     }
 
     mutating func connect() async throws -> String {
@@ -90,7 +90,7 @@ struct RemoteHost: Equatable, Sendable {
         done
         exit 0
         """#
-        let fields = try await shell(script).components(separatedBy: "\0")
+        let fields = try await shell(script, connecting: true).components(separatedBy: "\0")
         guard fields.count == 4, fields[0].hasSuffix("PairSync"), fields[1].isAbsoluteFolder,
               !fields[2].isEmpty, fields[3].isEmpty || RsyncBinary(rawValue: fields[3]) != nil
         else { throw UserError("Unexpected login response from \(name).") }
@@ -187,7 +187,7 @@ struct RemoteHost: Equatable, Sendable {
         try requireRsync()
         guard dir.isAbsoluteFolder else { throw UserError("Choose a folder with an absolute path.") }
         let arguments = ["--list-only", "--no-h", "-k"] + rsyncOptions(in: dir) + [rsyncTarget]
-        let output = try await Command(rsyncTool, arguments).run().output()
+        let output = try await Command(rsyncTool, arguments).run().sshOutput(for: name)
         return try Self.parseListing(output, in: dir)
     }
 

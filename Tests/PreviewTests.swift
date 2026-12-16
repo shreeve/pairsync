@@ -39,6 +39,31 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(final.changes.isEmpty, "\(final.changes)")
     }
 
+    func testPreviewSearchMatchesEscapedNamesAndKeepsOrdering() async throws {
+        let changes = try [
+            FileChange("*deleting  old.txt"),
+            FileChange("PS|>f+++++++++|1|time|folder/Line\\#012Break.txt"),
+            FileChange("PS|>f+++++++++|1|time|folder/line.txt")
+        ]
+        let escaped = try await PreviewFilter(search: #"LINE\nb"#).matching(changes)
+        XCTAssertEqual(escaped.map(\.path), ["folder/Line\nBreak.txt"])
+        let all = try await PreviewFilter(search: ".TXT").matching(changes)
+        XCTAssertEqual(all, changes)
+        let adds = try await PreviewFilter(kind: .add, search: ".txt").matching(changes)
+        XCTAssertEqual(adds, Array(changes.suffix(2)))
+        let empty = try await PreviewFilter(kind: .delete, search: "line").matching(changes)
+        XCTAssertTrue(empty.isEmpty)
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await PreviewFilter(search: "line").matching(changes)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("An obsolete search should stop")
+        } catch is CancellationError {}
+    }
+
     func testChangedDestinationsRequireANewPreview() async throws {
         let (src, dst) = try pair()
         try write(src.dir + "/new")

@@ -169,6 +169,35 @@ final class ViewTests: XCTestCase {
             try await waitFor { document.frame.height <= scroll.bounds.height }
         }
     }
+
+    func testLogFollowsTheFinalBatchAfterHistoryRollsOver() async throws {
+        let log = TransferLog()
+        try await withView(LogPanel(log: log), size: NSSize(width: 920, height: 190)) { view in
+            let table = try XCTUnwrap(view.firstControl(NSTableView.self))
+            let scroll = try XCTUnwrap(table.enclosingScrollView)
+            log.append((1...10_000).map { "Add  file-\($0)" }, isError: false)
+            try await waitFor { table.numberOfRows == 10_000 }
+            log.append("After rollover")
+            log.append("Done")
+            try await waitFor {
+                table.numberOfRows == 9_002 && table.rows(in: scroll.documentVisibleRect).upperBound == 9_002
+            }
+            let last = try XCTUnwrap(table.view(atColumn: 0, row: table.numberOfRows - 1,
+                                                makeIfNecessary: true) as? NSTextField)
+            XCTAssertTrue(last.stringValue.hasSuffix("Done"))
+            XCTAssertTrue(last.isSelectable)
+            XCTAssertGreaterThan(last.bounds.width, 600)
+            XCTAssertEqual(log.omitted, 1_000)
+            XCTAssertEqual(log.entries.last?.message, "Done")
+            log.append("Another batch")
+            log.clear()
+            try await waitFor { table.numberOfRows == 0 }
+            log.append("Fresh start")
+            try await waitFor { table.numberOfRows == 1 }
+            XCTAssertEqual(log.entries.first?.message, "Fresh start")
+            XCTAssertEqual(log.omitted, 0)
+        }
+    }
 }
 
 private extension NSView {

@@ -4,6 +4,8 @@ extension String {
     /// Keep each filename on one line and make direction overrides visible.
     /// Escaped text is for display only. All filesystem operations use raw names.
     var displayPath: String {
+        // The common printable ASCII case is already unambiguous.
+        if utf8.allSatisfy({ (32...126).contains($0) && $0 != 92 }) { return self }
         var result = ""
         for scalar in unicodeScalars {
             switch scalar {

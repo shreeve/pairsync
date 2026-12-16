@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.8.0 · Unreleased
+## 0.8.1 · Unreleased
+
+### Browsing and review
+
+- Jump to either pane with ⌘1 or ⌘2. Use the arrow keys to move the cursor, Space to select and Return to open folders. A long folder takes one Tab stop.
+- The SSH editor distinguishes an invalid address, failed lookup, unknown host key, changed host identity and failed login. **Details** shows the original SSH message.
+- Preview headings and confirmation buttons include the scope and risks for assistive technologies. Cancel returns keyboard focus to the relevant preview or undo button.
+- Filtering runs off the main thread. The live log formats visible rows as needed while retaining up to 10,000 lines.
+- A packaged-window test exercises keyboard shortcuts, cancellation, transfers and restoration with temporary files. It also supports an optional SSH source and a 10,000-file local run.
+
+## 0.8.0 · Development build
 
 ### Recoverable synchronization
 

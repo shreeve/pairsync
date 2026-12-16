@@ -15,8 +15,10 @@ final class FileBrowserViewModel {
     private(set) var loadError: String?
     private(set) var isConnecting = false
     private(set) var editingConnection = false
-    private(set) var connectError: String?
-    var hostInput = ""
+    private(set) var connectError: SSHConnectionIssue?
+    var hostInput = "" {
+        didSet { if oldValue != hostInput { connectError = nil } }
+    }
 
     private var showHidden: Bool
     private var remoteHome = "/"
@@ -64,8 +66,9 @@ final class FileBrowserViewModel {
         }
     }
 
-    func toggle(_ item: FileItem) {
-        guard isReady, visibleItems.contains(item) else { return }
+    func toggle(_ item: FileItem, at position: Int? = nil) {
+        guard isReady, let index = position ?? visibleItems.firstIndex(of: item),
+              visibleItems.indices.contains(index), visibleItems[index] == item else { return }
         selection.formSymmetricDifference([item.id])
         selectionNeedsReview = false
         revision = UUID()
@@ -151,7 +154,7 @@ final class FileBrowserViewModel {
         guard remote == nil, !isConnecting else { return }
         beginConnection()
         guard var host = RemoteHost(hostInput.trimmingCharacters(in: .whitespaces), ssh: ssh) else {
-            connectError = "Enter user@host or an SSH config alias."
+            connectError = SSHConnectionIssue(reason: .address)
             return
         }
         isConnecting = true
@@ -169,7 +172,8 @@ final class FileBrowserViewModel {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 isConnecting = false
-                connectError = error.localizedDescription
+                connectError = error as? SSHConnectionIssue
+                    ?? SSHConnectionIssue(reason: .other, host: host.name, detail: error.localizedDescription)
             }
         }
     }

@@ -241,9 +241,34 @@ final class RemoteTests: XCTestCase {
         do {
             _ = try await bad.connect()
             XCTFail("expected an error")
-        } catch {
+        } catch let error as SSHConnectionIssue {
+            XCTAssertEqual(error.reason, .name)
             XCTAssertTrue(error.localizedDescription.contains("nosuchhost.invalid"), error.localizedDescription)
         }
+    }
+
+    func testConnectionEditorDistinguishesTrustAndLoginFailures() async throws {
+        let host = try await connect()
+        let pane = FileBrowserViewModel(path: try temporaryDirectory())
+        defer { pane.stop() }
+        let cases: [(String, SSHConnectionIssue.Reason)] = [
+            ("unknown", .unknownKey), ("changed", .changedKey), ("denied", .login)
+        ]
+        for (suffix, reason) in cases {
+            pane.hostInput = "pairsync-test-\(suffix)"
+            XCTAssertNil(pane.connectError)
+            pane.connect(ssh: host.ssh)
+            try await waitFor { !pane.isConnecting }
+            let issue = try XCTUnwrap(pane.connectError)
+            XCTAssertEqual(issue.reason, reason, issue.detail)
+            XCTAssertFalse(issue.detail.isEmpty)
+            XCTAssertTrue(issue.title.contains(pane.hostInput))
+            XCTAssertTrue(pane.editingConnection)
+            XCTAssertNil(pane.remote)
+        }
+        pane.cancelConnect()
+        XCTAssertNil(pane.connectError)
+        XCTAssertTrue(pane.isReady)
     }
 
     func testLoopbackAliasCannotMirrorParentOrCopyIntoItself() async throws {

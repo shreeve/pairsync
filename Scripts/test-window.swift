@@ -1,0 +1,410 @@
+#!/usr/bin/env swift
+// Run against the actual bundle. No test-only switches in the app, global
+// keystrokes, user-chosen transfer paths or changes to accessibility settings.
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+
+struct Failure: Error, CustomStringConvertible {
+    let description: String
+    init(_ message: String) { description = message }
+}
+
+func require(_ condition: Bool, _ message: String) throws {
+    if !condition { throw Failure(message) }
+}
+
+func wait(_ message: String, seconds: Double = 10, until ready: () -> Bool) throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    while !ready() {
+        if ProcessInfo.processInfo.systemUptime > deadline { throw Failure("Timed out waiting for \(message)") }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
+    }
+}
+
+extension AXUIElement {
+    func attribute(_ key: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        return AXUIElementCopyAttributeValue(self, key as CFString, &result) == .success ? result : nil
+    }
+
+    var id: String { attribute(kAXIdentifierAttribute) as? String ?? "" }
+    var help: String { attribute(kAXHelpAttribute) as? String ?? "" }
+    var text: String {
+        [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap {
+            attribute($0) as? String
+        }.joined(separator: " ")
+    }
+
+    func find(_ name: String) -> AXUIElement? {
+        let identifier = id
+        if identifier == name { return self }
+        // Do not ask SwiftUI to materialize thousands of offscreen rows.
+        if identifier == "review.changes" || identifier == "log.entries" { return nil }
+        if identifier.hasSuffix(".files") && !name.hasPrefix(identifier.dropLast(5) + "item.") { return nil }
+        for child in attribute(kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            if let result = child.find(name) { return result }
+        }
+        return nil
+    }
+
+    func press() throws {
+        try require((attribute(kAXEnabledAttribute) as? Bool) != false, "\(id) is disabled")
+        try require(AXUIElementPerformAction(self, kAXPressAction as CFString) == .success, "Cannot press \(id)")
+    }
+
+    func openFolder() throws {
+        var actions: CFArray?
+        AXUIElementCopyActionNames(self, &actions)
+        guard let open = (actions as? [String])?.first(where: { $0.hasPrefix("Name:Open folder") }) else {
+            throw Failure("The VoiceOver Open folder action is missing")
+        }
+        try require(AXUIElementPerformAction(self, open as CFString) == .success, "Cannot open test folder")
+    }
+
+    func fill(_ value: String) throws {
+        try require(AXUIElementSetAttributeValue(self, kAXValueAttribute as CFString, value as CFString) == .success,
+                    "Cannot edit \(id)")
+    }
+}
+
+struct Window {
+    let process: NSRunningApplication
+    let app: AXUIElement
+
+    var active: Bool { app.attribute(kAXFrontmostAttribute) as? Bool == true }
+    var main: AXUIElement? { (app.attribute(kAXWindowsAttribute) as? [AXUIElement])?.first }
+    var focus: String {
+        guard let element = app.attribute(kAXFocusedUIElementAttribute),
+              CFGetTypeID(element) == AXUIElementGetTypeID() else { return "" }
+        let focused = element as! AXUIElement
+        if focused.id.isEmpty, focused.attribute(kAXRoleAttribute) as? String == kAXTextFieldRole {
+            // AppKit sometimes exposes its field editor instead of the only active field.
+            return ["review.filter", "left.address", "right.address"].first { main?.find($0) != nil } ?? ""
+        }
+        return focused.id
+    }
+
+    func element(_ name: String, containing expected: String = "", seconds: Double = 10) throws -> AXUIElement {
+        var result: AXUIElement?
+        try wait("\(name) \(expected)", seconds: seconds) {
+            guard let item = main?.find(name), expected.isEmpty || item.text.contains(expected) else { return false }
+            result = item
+            return true
+        }
+        guard let result else { throw Failure("Missing \(name)") }
+        return result
+    }
+
+    func key(_ code: Int, _ flags: CGEventFlags = [], focus target: String? = nil) throws {
+        // Accessibility focus in the test window can outlive activation of
+        // the app. Address only this process, never the global event stream.
+        try require(main != nil && !process.isTerminated, "The test window closed")
+        for down in [true, false] {
+            guard let key = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down) else {
+                throw Failure("Cannot create key event")
+            }
+            key.flags = flags
+            key.postToPid(process.processIdentifier)
+        }
+        if let target {
+            do { try wait("focus on \(target)") { focus == target } }
+            catch {
+                if !active { throw Failure("PairSync lost focus. Keep the test window active and retry.") }
+                throw error
+            }
+        }
+    }
+
+    func submitHost(_ address: String) throws {
+        try key(kVK_ANSI_K, [.maskCommand, .maskShift], focus: "left.address")
+        let field = try element("left.address")
+        try field.fill(address)
+        let button = try element("left.connect")
+        try wait("a valid SSH edit") {
+            field.attribute(kAXValueAttribute) as? String == address &&
+                button.attribute(kAXEnabledAttribute) as? Bool == true
+        }
+        try key(kVK_Return)
+    }
+
+    func measure(_ label: String, _ work: () throws -> Void) rethrows {
+        let start = ProcessInfo.processInfo.systemUptime
+        try work()
+        let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
+        var info = proc_taskinfo()
+        proc_pidinfo(process.processIdentifier, PROC_PIDTASKINFO, 0, &info, Int32(MemoryLayout.size(ofValue: info)))
+        print(String(format: "%7.0f ms  %4lld MiB RSS  %@", elapsed, info.pti_resident_size / 1_048_576, label))
+    }
+}
+
+// With an explicitly supplied peer, create one private, uniquely named source
+// visible in its initial SSH listing. The destination is always a local fixture.
+struct Peer {
+    let name: String
+    let folder = "000-PairSync-\(UUID())"
+
+    func run(_ command: String) throws -> String {
+        let ssh = Process()
+        let output = Pipe()
+        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        ssh.arguments = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+                         "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10", name, command]
+        ssh.standardInput = FileHandle.nullDevice
+        ssh.standardOutput = output
+        try ssh.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        ssh.waitUntilExit()
+        try require(ssh.terminationStatus == 0, "SSH fixture failed")
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func create() throws -> String {
+        try require(!name.isEmpty && !name.hasPrefix("-") &&
+                    name.allSatisfy { $0.isLetter || $0.isNumber || "._-+%@".contains($0) }, "Invalid test peer")
+        let path = try run("umask 077 && mkdir \(folder) && cd \(folder) && printf added > Add && printf updated > Report && pwd")
+        return String(path.dropLast())
+    }
+
+    func verify() throws {
+        _ = try run("cd \(folder) && test \"$(cat Add)\" = added && test \"$(cat Report)\" = updated")
+    }
+
+    func clean() throws {
+        _ = try run("unlink \(folder)/Add && unlink \(folder)/Report && rmdir \(folder)")
+    }
+}
+
+struct Fixture {
+    let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent("PairSync-window-\(UUID())", isDirectory: true)
+    let large: Bool
+    let peer: Peer?
+    var source: URL { home.appendingPathComponent("1-Input") }
+    var target: URL { home.appendingPathComponent("2-Output") }
+    var before: [String: String] { large ? [".hidden": "keep"] : ["Report": "old", "Trash": "obsolete"] }
+    var incoming: [String: String] {
+        if !large { return ["Add": "added", "Report": "updated"] }
+        return Dictionary(uniqueKeysWithValues: (0..<10_000).map {
+            (String(format: "Source %05d.txt", $0), "Row \($0)\n")
+        })
+    }
+
+    func prepare(_ files: [String: String]) throws {
+        for (url, entries) in [(source, files), (target, before)] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            for (name, value) in entries {
+                try value.write(to: url.appendingPathComponent(name), atomically: false, encoding: .utf8)
+            }
+        }
+    }
+
+    func check(_ directory: URL, _ expected: [String: String]) throws {
+        let paths = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        try require(Set(paths) == Set(expected.keys), "Unexpected files in \(directory.lastPathComponent)")
+        for path in paths {
+            let data = try Data(contentsOf: directory.appendingPathComponent(path))
+            try require(data == expected[path].map { Data($0.utf8) }, "Unexpected contents of \(path)")
+        }
+    }
+
+    func exercise(_ ui: Window, files: [String: String], peerPath: String?) throws {
+        let commandShift: CGEventFlags = [.maskCommand, .maskShift]
+        let commandOption: CGEventFlags = [.maskCommand, .maskAlternate]
+        let from = peer.map { "\($0.name):\(peerPath ?? "")" } ?? "This Mac:\(source.path)"
+        let to = "This Mac:\(target.path)"
+        let recovery = "This Mac:\(home.path)/Library/Application Support/PairSync/Recovery/"
+        ui.process.activate()
+        try wait("activation") { ui.active }
+        for side in ["left", "right"] {
+            try wait("the isolated home in the \(side) pane") {
+                ui.main?.find("\(side).host")?.help == "This Mac:\(home.path)"
+            }
+        }
+        try require(ui.main?.find("undo") == nil, "Recovery is not isolated")
+        try ui.measure("SSH field, invalid address and Escape") {
+            // Exercise validation without relying on the network's DNS behavior.
+            try ui.submitHost("a host with spaces")
+            _ = try ui.element("left.issue", containing: "Check the SSH address")
+            try wait("SSH error focus to return to the field") { ui.focus == "left.address" }
+            try ui.key(kVK_Escape, focus: "left.files")
+        }
+        try ui.key(kVK_ANSI_2, .maskCommand, focus: "right.files")
+        try ui.key(kVK_DownArrow)
+        try ui.key(kVK_Return)
+        try wait("opening the local destination") { ui.main?.find("right.host")?.help == to }
+        try ui.measure("Open \(files.count) source files") {
+            if let peer {
+                try ui.submitHost(peer.name)
+                try ui.element("left.item.\(peer.folder)", seconds: 30).openFolder()
+            } else {
+                try ui.key(kVK_ANSI_1, .maskCommand, focus: "left.files")
+                try ui.key(kVK_Return)
+            }
+            try wait("opening the test source") { ui.main?.find("left.host")?.help == from }
+            _ = try ui.element("left.count", containing: "\(files.count.formatted()) items", seconds: 30)
+        }
+
+        try ui.key(kVK_ANSI_1, .maskCommand, focus: "left.files")
+        try ui.key(kVK_Space)
+        _ = try ui.element("left.selected", containing: "1 selected")
+        try ui.key(kVK_Space)
+        try wait("clearing the selection") { ui.main?.find("left.selected") == nil }
+        if large {
+            try ui.measure("Jump to last and first rows and select both") {
+                try ui.key(kVK_End)
+                try ui.key(kVK_Space)
+                _ = try ui.element("left.selected", containing: "1 selected")
+                try ui.key(kVK_Home)
+                try ui.key(kVK_Space)
+                _ = try ui.element("left.selected", containing: "2 selected")
+            }
+        }
+        try ui.measure("Select all") {
+            try ui.key(kVK_ANSI_A, commandShift)
+            _ = try ui.element("left.selected", containing: "\(files.count.formatted()) selected")
+        }
+        if !large {
+            // Mirror the whole folder so the review must include a deletion.
+            try ui.key(kVK_ANSI_N, commandShift)
+            try wait("deselecting all") { ui.main?.find("left.selected") == nil }
+            try ui.element("arrow.left").press()
+            _ = try ui.element("directionLabel", containing: "Right to left")
+            _ = try ui.element("right.pane", containing: "source")
+            try ui.element("arrow.right").press()
+            _ = try ui.element("directionLabel", containing: "Left to right")
+        }
+
+        func review() throws {
+            try ui.key(kVK_ANSI_F, commandShift, focus: "review.filter")
+            let title = try ui.element("review.title", containing: "Left to right")
+            try require(try ui.element("review.from").help == from && ui.element("review.to").help == to,
+                        "Refusing to confirm unexpected endpoints")
+            if !large {
+                try require(title.text.contains("Delete 1"), "The review heading omits a deletion")
+                _ = try ui.element("review.warning", containing: "bypass the Trash")
+                _ = try ui.element("review.apply", containing: "bypass the Trash")
+            }
+        }
+        try ui.measure("Force preview") { try review() }
+        if !large {
+            try ui.key(kVK_Tab)
+            try wait("leaving the filter field") { ui.focus != "review.filter" }
+            try ui.key(kVK_ANSI_F, .maskCommand, focus: "review.filter")
+        }
+        try ui.measure("Filter to one matching path") {
+            let field = try ui.element("review.filter")
+            if large {
+                var timings = [Double]()
+                for query in ["0", "00", "000", "0000", "00004", "0", "9", "99", "9999"] {
+                    let total = files.keys.filter { $0.contains(query) }.count
+                    let start = ProcessInfo.processInfo.systemUptime
+                    try field.fill(query)
+                    try wait("filter \(query)") {
+                        ui.main?.find("review.matches")?.text == "\(total.formatted()) shown"
+                    }
+                    timings.append((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+                }
+                print(String(format: "Nine verified searches • median %.0f ms, slowest %.0f ms",
+                             timings.sorted()[4], timings.max() ?? 0))
+            } else {
+                try field.fill("Report")
+            }
+            _ = try ui.element("review.matches", containing: "1 shown")
+            _ = try ui.element("review.scopeNotice", containing: "changes will apply")
+        }
+        try ui.key(kVK_Escape, focus: "preview.Force")
+        try check(source, files)
+        try peer?.verify()
+        try check(target, before)
+        try require(ui.main?.find("undo") == nil, "Cancelling created an undo record")
+        print("Cancel left both folders unchanged and returned focus to Force")
+
+        try review()
+        try ui.measure("Sync with live log") {
+            try ui.element("review.apply").press()
+            _ = try ui.element("status", containing: "Sync completed", seconds: 180)
+            _ = try ui.element("toggleLog", containing: "Hide Log")
+            _ = try ui.element("undo")
+        }
+        try check(target, large ? files.merging(before) { _, old in old } : files)
+        if !large {
+            try ui.key(kVK_ANSI_Z, commandOption, focus: "review.filter")
+            try ui.key(kVK_Escape, focus: "undo")
+            try check(target, files)
+        }
+        try ui.measure("Undo preview and restore") {
+            try ui.key(kVK_ANSI_Z, commandOption, focus: "review.filter")
+            _ = try ui.element("review.title", containing: "Undo Last Sync")
+            try require(try ui.element("review.to").help == to && ui.element("review.from").help.hasPrefix(recovery),
+                        "Refusing to restore from outside this run")
+            try ui.element("review.apply", containing: "Undo Sync").press()
+            _ = try ui.element("status", containing: "Last sync undone", seconds: 180)
+        }
+        try check(target, before)
+        try check(source, files)
+        try peer?.verify()
+        try require(ui.main?.find("undo") == nil, "Undo remained enabled")
+    }
+}
+
+@MainActor
+func run() async throws {
+    let args = CommandLine.arguments.dropFirst()
+    let large = args.contains("--large")
+    let paths = args.filter { $0 != "--large" }
+    try require(paths.count <= 1, "Usage: Scripts/test-window.swift [--large] [path/to/PairSync.app]")
+    let url = URL(fileURLWithPath: paths.first ?? "dist/PairSync.app").standardizedFileURL
+    let id = "com.pairsync.app"
+    try require(Bundle(url: url)?.bundleIdentifier == id, "Build the app first with Scripts/build-app.sh")
+    try require(AXIsProcessTrusted(), "This test needs Accessibility permission for the terminal running it.")
+    try require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
+                "Quit PairSync before running the window test.")
+    let peer = ProcessInfo.processInfo.environment["PAIRSYNC_TEST_PEER"].map { Peer(name: $0) }
+    try require(peer == nil || !large, "Run the large local test separately from the SSH test")
+    let fixture = Fixture(large: large, peer: peer)
+    let files = fixture.incoming
+    var launched: NSRunningApplication?
+    var remotePath: String?
+    defer {
+        if let remotePath, !remotePath.isEmpty {
+            do { try peer?.clean() } catch { print("Check the remote test folder \(remotePath)") }
+        }
+        func stopped() -> Bool {
+            guard let launched else { return true }
+            return launched.isTerminated || (kill(launched.processIdentifier, 0) != 0 && errno == ESRCH)
+        }
+        if let launched, !stopped() {
+            let window = Window(process: launched, app: AXUIElementCreateApplication(launched.processIdentifier))
+            if let cancel = window.main?.find("review.cancel") {
+                try? cancel.press()
+                try? wait("dismissing the review", seconds: 2) { window.main?.find("review.cancel") == nil }
+            }
+            launched.terminate()
+            try? wait("test app to quit", seconds: 5, until: stopped)
+        }
+        if stopped() { try? FileManager.default.removeItem(at: fixture.home) }
+        else { print("Fixture retained at \(fixture.home.path)") }
+    }
+    try fixture.prepare(files)
+    remotePath = try peer?.create()
+    let config = NSWorkspace.OpenConfiguration()
+    config.createsNewApplicationInstance = true
+    var environment = ["HOME": fixture.home.path, "CFFIXED_USER_HOME": fixture.home.path]
+    environment["LLVM_PROFILE_FILE"] = ProcessInfo.processInfo.environment["LLVM_PROFILE_FILE"]
+    config.environment = environment
+    let process = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+    launched = process
+    print("Testing PairSync pid \(process.processIdentifier)")
+    let ui = Window(process: process, app: AXUIElementCreateApplication(process.processIdentifier))
+    try fixture.exercise(ui, files: files, peerPath: remotePath)
+    print("PASS • Cancel, sync and Undo Last Sync verified byte for byte")
+}
+
+do {
+    try await run()
+} catch {
+    FileHandle.standardError.write(Data("Window test failed • \(error)\n".utf8))
+    exit(1)
+}

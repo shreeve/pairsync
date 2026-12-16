@@ -11,6 +11,7 @@ struct FileChange: Equatable, Sendable {
 
     var kind: Kind
     let path: String
+    let displayPath: String
     let flags: String
     let size: Int64
     let modified: String
@@ -54,6 +55,7 @@ struct FileChange: Equatable, Sendable {
             }
         }
         path = try rsyncName(rawName[...], legacyDeletion: flags == "*deleting")
+        displayPath = path.displayPath
         guard (path == "./" && kind == .metadata) || name.isRelativeItemPath
         else { throw invalid }
     }
@@ -87,7 +89,7 @@ extension SyncPlan {
         try requireRsync()
         let folders = try await validateFolders()
         let result = try await command(dryRun: true, folders: folders).run()
-        let output = try result.output()
+        let output = try (source.host ?? destination.host).map { try result.sshOutput(for: $0.name) } ?? result.output()
         var changes: [FileChange] = []
         var deleted = Set<String>()
         var newDirectories = Set<String>()
@@ -97,7 +99,7 @@ extension SyncPlan {
             try Task.checkCancellation()
             let change = try FileChange(line)
             if let allowed, change.name != ".", !allowed.contains(change.name) {
-                throw UserError("Recovery stopped because rsync included an unexpected path, “\(change.path.displayPath)”.")
+                throw UserError("Recovery stopped because rsync included an unexpected path, “\(change.displayPath)”.")
             }
             // openrsync can report the same deletion twice for a type replacement.
             if change.kind == .delete, !deleted.insert(change.path).inserted { continue }

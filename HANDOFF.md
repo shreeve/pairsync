@@ -37,11 +37,27 @@ swift test
 - `swift test` skips SSH-dependent cases unless a test host is supplied. Install local rsync 3 for real transfers. Run as a normal user so permission checks are meaningful.
 - `test-remote.sh` starts a private sshd on loopback with ephemeral host and client keys, a pinned known-hosts file and an isolated starting directory. It forwards options such as `--filter RemoteTests` to SwiftPM. It shuts down the fixture on exit.
 - `ViewTests` mounts SwiftUI views in an offscreen AppKit window. These tests exercise native controls and bindings. Use a logged-in Mac for the full suite.
-- `PeerTests` is the only test designed to run on another Mac. Use the command below with a trusted SSH name. It creates its own UUID-named folder under `/tmp`, exercises selected Force and Slurp over SSH, verifies the returned bytes and undoes both directions. It checks permission changes, disconnected hosts and unrelated additions before removing its fixture. If the test process is forcibly killed, a scratch directory may remain.
+- `PeerTests` supports testing against another Mac. Use the command below with a trusted SSH name. It creates its own UUID-named folder under `/tmp`, exercises selected Force and Slurp over SSH, verifies the returned bytes and undoes both directions. It checks permission changes, disconnected hosts and unrelated additions before removing its fixture. If the test process is forcibly killed, a scratch directory may remain.
 
 ```sh
 PAIRSYNC_TEST_PEER=your-ssh-alias swift test --filter PeerTests
 ```
+
+## Test the packaged window
+
+Quit other copies of PairSync. Run these from a logged-in Mac with Accessibility permission for the terminal. The script opens one new instance and sends events to that process only. Keep the window active. The default app is `dist/PairSync.app`. An optional final argument selects another built bundle.
+
+```sh
+./Scripts/test-window.swift
+./Scripts/test-window.swift --large
+PAIRSYNC_TEST_PEER=your-ssh-alias ./Scripts/test-window.swift
+```
+
+The script sets a temporary home for the launched app, verifies the displayed endpoints and checks that undo reads from the isolated recovery folder. It exercises the SSH editor, pane focus, selection, direction, preview filtering, Escape, confirmation and undo. It compares the files after cancellation, sync and restoration.
+
+The optional peer run requires a trusted host with noninteractive SSH login. It creates a private `000-PairSync-<UUID>` folder in the remote login directory, opens it through the accessibility action and uses it as a read-only source for the sync. The script removes its two files and the folder on exit. All destinations and recovery files stay local. Run the 10,000-file case separately.
+
+The large run reports elapsed time and resident memory sampled at each checkpoint. Timings include accessibility polling and reflect the current machine. To investigate stalls, attach Instruments’ Time Profiler to the displayed PairSync process during the run and inspect the main thread and Hangs track. Exercise the log past its history limit. `LogPanel` wraps an AppKit table so an update formats only visible rows. Test clearing and following the log when changing this code.
 
 ## Before releasing
 

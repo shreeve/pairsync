@@ -43,7 +43,7 @@ struct SettingsSheet: View {
                     Button("Show Recovery Files") { workspace.showRecoveryFiles() }
                 }
                 Section("Remote connections") {
-                    Text("Click SSH and enter user@host or a config alias. Connect once in Terminal to trust the host key. PairSync uses your SSH keys and never prompts for passwords.")
+                    Text("Click SSH and enter user@host or a config alias. Verify the host fingerprint in Terminal before trusting it. PairSync needs a login without password prompts.")
                 }
                 Section("Keyboard shortcuts") {
                     Grid(alignment: .leading, horizontalSpacing: 32, verticalSpacing: 6) {
@@ -51,10 +51,15 @@ struct SettingsSheet: View {
                         shortcuts("Preview Force", "⇧⌘F", "⌥⌘F")
                         shortcuts("Preview Slurp", "⇧⌘S", "⌥⌘S")
                         GridRow { Text(""); Text("Left pane"); Text("Right pane") }.foregroundStyle(.secondary)
+                        shortcuts("Focus pane", "⌘1", "⌘2")
+                        shortcuts("SSH", "⇧⌘K", "⌥⌘K")
                         shortcuts("Select all", "⇧⌘A", "⌥⌘A")
                         shortcuts("Deselect all", "⇧⌘N", "⌥⌘N")
                         shortcuts("Show hidden files", "⇧⌘.", "")
+                        shortcuts("Review undo", "⌥⌘Z", "")
                     }
+                    Text("Use ↑ and ↓ to move, Space to select, Return to open a folder and ⌘↑ to go up. Escape cancels a review.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 Section("About") {
                     LabeledContent("PairSync", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development build")
