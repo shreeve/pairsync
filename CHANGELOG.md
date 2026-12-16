@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.1 · December 16, 2026
+
+### Automatic Thunderbolt connections
+
+- Connect by Mac name or SSH alias with the cable attached. PairSync checks for a direct Thunderbolt connection to the same Mac and account. A **Thunderbolt** badge shows when the check succeeds. Otherwise PairSync keeps the original connection.
+- **Prefer Thunderbolt when available** is on by default in the SSH dialog. Turn it off or enter an IP address to choose the route yourself. Reconnect after changing cables.
+
+### Easier to follow transfers
+
+- The byte count and percentage appear before the filename and stay in place as filenames change. The transfer display and scrolling log refresh up to twice a second.
+- **Show Log** remembers your choice across transfers and launches. File changes are still recorded while the log is closed.
+
 ## 0.10.0 · December 16, 2026
 
 ### Faster transfers between Macs

@@ -506,6 +506,8 @@ struct Fixture {
         try require(ui.main?.find("undo") == nil, "Cancelling created an undo record")
         print("Cancel left both folders unchanged and returned focus to Mirror")
 
+        try ui.element("toggleLog", containing: "Show Log").press()
+        _ = try ui.element("log.follow")
         try review()
         try ui.measure("Sync with live log") {
             try ui.element("review.apply").press()
@@ -522,6 +524,8 @@ struct Fixture {
             try ui.key(kVK_Escape, focus: "undo")
             try check(target, files)
         }
+        try ui.element("toggleLog", containing: "Hide Log").press()
+        _ = try ui.element("toggleLog", containing: "Show Log")
         try ui.measure("Undo preview and restore") {
             try ui.key(kVK_ANSI_Z, commandOption, focus: "review.filter")
             _ = try ui.element("review.title", containing: "Undo Last Sync")
@@ -530,6 +534,7 @@ struct Fixture {
             try ui.element("review.apply", containing: "Undo Sync").press()
             _ = try ui.element("status", containing: "Last sync undone", seconds: 180)
             _ = try ui.element("result.title", containing: "Restore verified")
+            _ = try ui.element("toggleLog", containing: "Show Log")
         }
         try check(target, before)
         try check(source, files)
@@ -546,6 +551,7 @@ struct Fixture {
                             "Refusing to quick sync unexpected folders")
                 try ui.quickSync("Update")
                 _ = try ui.element("result.title", containing: "Sync verified", seconds: 60)
+                _ = try ui.element("toggleLog", containing: "Show Log")
                 try check(target, files.merging(before) { new, _ in new })
                 try require(ui.main?.find("left.selected") == nil, "Quick sync left copied items checked")
                 try ui.element("undo").press()

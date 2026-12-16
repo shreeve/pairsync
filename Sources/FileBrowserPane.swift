@@ -194,6 +194,13 @@ struct FileBrowserPane: View {
             HStack(spacing: 8) {
                 Image(systemName: endpoint.host == nil ? "desktopcomputer" : "terminal")
                 Text(endpoint.host?.name.displayPath ?? "This Mac")
+                if let route = endpoint.host?.ssh.thunderbolt {
+                    Label("Thunderbolt", systemImage: "bolt.fill")
+                        .font(.system(size: size.points(10, 11, 12), weight: .medium))
+                        .foregroundStyle(Ink.link)
+                        .fixedSize()
+                        .help("Thunderbolt Bridge  ·  \(route.local) → \(route.peer)")
+                }
             }
         }
         .accessibilityHint("Open the root folder")

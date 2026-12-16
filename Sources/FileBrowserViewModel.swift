@@ -261,7 +261,7 @@ final class FileBrowserViewModel {
         revision = UUID()
     }
 
-    func connect(ssh: SSH = SSH()) {
+    func connect(ssh: SSH = SSH(), preferThunderbolt: Bool = true) {
         guard remote == nil, !isConnecting else { return }
         beginConnection()
         guard var host = RemoteHost(hostInput.trimmingCharacters(in: .whitespaces), ssh: ssh) else {
@@ -272,7 +272,7 @@ final class FileBrowserViewModel {
         connectError = nil
         connectTask = Task { [weak self] in
             do {
-                let home = try await host.connect()
+                let home = try await host.connect(preferThunderbolt: preferThunderbolt)
                 try Task.checkCancellation()
                 guard let self else { return }
                 isConnecting = false

@@ -102,9 +102,9 @@ On an **Update** over SSH, PairSync can use up to four encrypted SFTP connection
 
 ## Follow a transfer
 
-The status bar shows the current step and elapsed time. During staging you can see the average rate. The byte counter combines staged files with progress from supported rsync clients. Compression and reuse of existing data can reduce actual network traffic. Saving recovery files and verifying changes can take time even after the copy reaches 100%.
+The status bar shows the current step and elapsed time. During staging you can see the average rate. The byte count appears before the filename. Both refresh up to twice a second during a transfer. The counter combines staged files with progress from supported rsync clients. Compression and reuse of existing data can reduce actual network traffic. Saving recovery files and verifying changes can take time even after the copy reaches 100%.
 
-Scroll up in **Show Log** to pause following. Scroll back to the bottom or turn on **Follow output** to resume. Hover over a shortened line for the full path.
+PairSync remembers whether you left the log open or closed. It records file changes either way and keeps up to 10,000 recent lines. Scroll up in **Show Log** to pause following. Scroll back to the bottom or turn on **Follow output** to resume. Hover over a shortened line for the full path.
 
 **Settings → Sync → Use sparse files** is on by default. PairSync uses [rsync’s `-S` (`--sparse`) option](https://www.samba.org/ftp/rsync/rsync.1.html) for copies, recovery files and restores. On supported filesystems such as [APFS](https://developer.apple.com/documentation/foundation/about-apple-file-system), long runs of zeros can occupy much less disk space than the displayed file size. The file reads back identically. Keep free space for future writes. Turn this option off for files that deliberately reserve disk space with zeros. Changing it won’t rewrite unchanged files.
 
@@ -133,6 +133,10 @@ ssh -o BatchMode=yes user@host true
 ```
 
 Click **SSH**, enter `user@host` or a `~/.ssh/config` alias, then press Return. Use an alias for a custom port or jump host. PairSync uses your keys and SSH configuration. It has no password prompt. **Disconnect** restores the previous local folder.
+
+**Prefer Thunderbolt when available** is on by default. Plug in the cable before connecting, then enter the other Mac’s name (for example, `studio.local`). PairSync first logs in normally. If both Macs have active Thunderbolt Bridges on the same IPv4 network, it verifies a direct SSH route to the same Mac and account. A **Thunderbolt** label beside the host shows when PairSync selected that route. Browsing, transfers and Undo share the choice.
+
+If the check fails, PairSync keeps the original connection. Enter a literal IP address or clear the checkbox in the SSH dialog to use your chosen route. Custom ports, jump hosts, proxies and explicit SSH interface bindings keep their configured routes. To switch after plugging or unplugging the cable, disconnect and reconnect. If a transfer was interrupted, check the destination and preview again.
 
 If a name ending in `.local` fails, check the other Mac’s local hostname under **System Settings → General → Sharing**. A hostname can have a numeric suffix. For an unfamiliar host, confirm its fingerprint with the owner before trusting it. If the identity has changed, stop and investigate. **Details** shows the original message from SSH.
 

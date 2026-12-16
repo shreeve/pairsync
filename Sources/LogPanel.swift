@@ -90,7 +90,7 @@ private struct LogTable: NSViewRepresentable {
                 // A burst of rsync output needs one layout and scroll per
                 // batch. Read the latest snapshot when the batch is due.
                 pending = Task { [weak self, weak table] in
-                    try? await Task.sleep(for: .milliseconds(40))
+                    try? await Task.sleep(for: ProgressDisplay.interval)
                     guard !Task.isCancelled, let self, let table else { return }
                     self.pending = nil
                     self.render(log, table: table)

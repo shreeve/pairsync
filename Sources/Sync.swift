@@ -14,7 +14,15 @@ final class TransferLog {
     private static let limit = 10_000
     private(set) var entries: [LogEntry] = []
     private(set) var omitted = 0
-    var isVisible = false
+    private let defaults: UserDefaults?
+    var isVisible: Bool {
+        didSet { defaults?.set(isVisible, forKey: "showLog") }
+    }
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        isVisible = defaults?.bool(forKey: "showLog") ?? false
+    }
 
     func append(_ message: String, isError: Bool = false) {
         append([message], isError: isError)
@@ -85,6 +93,41 @@ struct TransferProgress: Equatable {
     }
 }
 
+/// Publish the first sample immediately, then only the newest sample per interval.
+/// Each transfer phase owns its display so delayed updates cannot cross phases.
+@MainActor @Observable
+final class ProgressDisplay {
+    static let interval = Duration.milliseconds(500)
+    private(set) var visible: TransferProgress
+    @ObservationIgnored private var latest: TransferProgress
+    @ObservationIgnored private var nextRefresh = ContinuousClock.now
+    @ObservationIgnored private var scheduled = false
+
+    init(total: Int64, staged: Int64 = 0) {
+        var initial = TransferProgress(total: total)
+        if staged > 0 { initial.update(bytes: staged, item: nil) }
+        visible = initial
+        latest = initial
+    }
+
+    func update(_ change: (inout TransferProgress) -> Void) {
+        change(&latest)
+        guard !scheduled, latest != visible else { return }
+        guard ContinuousClock.now < nextRefresh else { publish(); return }
+        scheduled = true
+        Task { [weak self, nextRefresh] in
+            try? await Task.sleep(until: nextRefresh, clock: .continuous)
+            self?.publish()
+        }
+    }
+
+    private func publish() {
+        scheduled = false
+        nextRefresh = .now + Self.interval
+        visible = latest
+    }
+}
+
 enum SyncIntent { case preview, syncNow }
 
 /// Keep a compact receipt, never the full change list or the recovery lock.
@@ -128,7 +171,7 @@ enum Side: String { case left = "Left", right = "Right" }
 final class Workspace {
     let left: FileBrowserViewModel
     let right: FileBrowserViewModel
-    let log = TransferLog()
+    let log: TransferLog
     @ObservationIgnored private(set) lazy var updates = AppUpdates(workspace: self)
     let recovery: RecoveryStore
     private(set) var hasUndo: Bool
@@ -137,7 +180,8 @@ final class Workspace {
     private(set) var filePreview: FilePreview?
     private(set) var review: Review?
     private(set) var deletion: Deletion?
-    private(set) var progress: TransferProgress?
+    private var progressDisplay: ProgressDisplay?
+    var progress: TransferProgress? { progressDisplay?.visible }
     private(set) var transferTarget: SyncEndpoint?
     private var result: TransferResult?
     private(set) var statusNeedsAttention = false
@@ -180,6 +224,7 @@ final class Workspace {
         self.recovery = recovery
         hasUndo = recovery.hasLatest
         self.defaults = defaults
+        log = TransferLog(defaults: defaults)
         browserSize = defaults.string(forKey: "browserSize").flatMap(BrowserSize.init(rawValue:)) ?? .large
         let showHidden = defaults.bool(forKey: "showHidden")
         self.showHidden = showHidden
@@ -338,8 +383,7 @@ final class Workspace {
         try Task.checkCancellation()
         try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
         self.activity = undo == nil ? .transferring : .restoring
-        self.progress = TransferProgress(total: preview.transferBytes)
-        self.log.isVisible = true
+        self.progressDisplay = ProgressDisplay(total: preview.transferBytes)
         self.log.append(preview.plan.title)
         self.log.append("Transfer restricted to planned paths.")
 
@@ -363,14 +407,13 @@ final class Workspace {
                 try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
                 try Task.checkCancellation()
                 self.transferStarted = true
-                self.progress = TransferProgress(total: preview.transferBytes)
-                if staged > 0 { self.progress?.update(bytes: staged, item: nil) }
+                self.progressDisplay = ProgressDisplay(total: preview.transferBytes, staged: staged)
                 self.log.append("$ " + command.display)
             }
         }, notice: { message in
             await self.log.append(message)
         }, progress: { bytes, name in
-            await MainActor.run { self.progress?.stage(bytes: bytes, name: name) }
+            await MainActor.run { self.progressDisplay?.update { $0.stage(bytes: bytes, name: name) } }
         }) { lines, isError, staged in
             var bytes: Int64?
             let messages = isError ? lines : lines.compactMap { line -> String? in
@@ -384,7 +427,7 @@ final class Workspace {
             }
             await self.receive(messages, isError: isError, bytes: bytes)
         }
-        self.progress = nil
+        self.progressDisplay = nil
         switch result.status {
         case 0:
             self.activity = .finishing
@@ -420,7 +463,7 @@ final class Workspace {
 
     private func receive(_ lines: [String], isError: Bool, bytes: Int64?) {
         if !lines.isEmpty { log.append(lines, isError: isError) }
-        if !isError { progress?.update(bytes: bytes, item: lines.last) }
+        if !isError { progressDisplay?.update { $0.update(bytes: bytes, item: lines.last) } }
     }
 
     func previewFile(_ item: FileItem, on side: Side) {
@@ -466,7 +509,7 @@ final class Workspace {
         transferStarted = false
         job = Task {
             defer {
-                self.progress = nil
+                self.progressDisplay = nil
                 self.transferTarget = nil
                 self.activity = .idle
                 job = nil

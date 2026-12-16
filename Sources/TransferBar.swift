@@ -50,14 +50,14 @@ struct TransferBar: View {
                         .font(.system(size: 15, weight: .semibold))
                         .accessibilityIdentifier("activity")
                     HStack(spacing: 7) {
-                        if !detail.isEmpty {
-                            Text(detail).help(detail)
-                        }
                         if let progress = workspace.progress, progress.total > 0 {
                             Text(progress.label)
                                 .monospacedDigit()
                                 .layoutPriority(1)
                                 .accessibilityIdentifier("transfer.bytes")
+                        }
+                        if !detail.isEmpty {
+                            Text(detail).help(detail).accessibilityIdentifier("transfer.detail")
                         }
                     }
                     .foregroundStyle(Ink.secondary)

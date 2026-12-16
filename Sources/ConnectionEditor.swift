@@ -4,6 +4,7 @@ struct ConnectionEditor: View {
     @Environment(Workspace.self) private var workspace
     let side: Side
     let focus: WorkspaceFocusBinding
+    @AppStorage("preferThunderbolt") private var preferThunderbolt = true
     @State private var showDetails = false
 
     private var pane: FileBrowserViewModel { workspace.browser(side) }
@@ -30,6 +31,11 @@ struct ConnectionEditor: View {
                     }
                 }
                 address
+                Toggle("Prefer Thunderbolt when available", isOn: $preferThunderbolt)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier(side.identifier("preferThunderbolt"))
+                    .disabled(pane.isConnecting)
+                    .help("Check for a direct Thunderbolt link when connecting by name. Enter an IP address to keep that route.")
                 if let issue {
                     Text(issue.guidance)
                         .fixedSize(horizontal: false, vertical: true)
@@ -61,7 +67,7 @@ struct ConnectionEditor: View {
                     .buttonStyle(ActionStyle(.secondary))
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier(side.identifier("cancel"))
-                Button(issue == nil ? "Connect" : "Try Again") { pane.connect() }
+                Button(issue == nil ? "Connect" : "Try Again") { pane.connect(preferThunderbolt: preferThunderbolt) }
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier(side.identifier("connect"))
                     .buttonStyle(ActionStyle())
@@ -105,7 +111,7 @@ struct ConnectionEditor: View {
                         await Task.yield()
                         if !Task.isCancelled { focus.wrappedValue = .address(side) }
                     }
-                    .onSubmit { if !pane.hostInput.isEmpty { pane.connect() } }
+                    .onSubmit { if !pane.hostInput.isEmpty { pane.connect(preferThunderbolt: preferThunderbolt) } }
                     .disabled(pane.isConnecting)
             }
             .padding(.horizontal, 14)

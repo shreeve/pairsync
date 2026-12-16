@@ -17,6 +17,8 @@ Start with [README.md](README.md) for the user-visible behavior and [LAUNCH.md](
 
 `Remote.swift` keeps SSH options with the host. It recognizes connections back to this Mac using the current boot session. The remote rsync server starts in a literal, quoted directory and receives only `./` as the transfer path. This avoids wildcard expansion and newline loss. The server verifies the folder identity after changing directories. Local endpoints are checked immediately before process launch. The SSH control directory is short enough for Unix socket paths, private to the user and checked before reuse.
 
+`Thunderbolt.swift` checks both Macs’ active hardware ports after an ordinary authenticated login. It uses the configured host key name, a fresh control socket, strict key checking and the local bridge address. Both route lookups, socket addresses, boot session, login and home folder must agree. Only the selected `SSH.options` change. Keep the original host name in rsync paths, user-facing labels and Undo records. Never retry a write on another route.
+
 On Darwin, the SSH login probes the system Ruby interpreter with an empty environment and gems disabled. When available, one read-only program lists a directory using NUL-separated names and integer timestamps. Another streams literal names from stdin for batches of at least 32 version checks. The version records must match Darwin `stat` byte for byte, including the unsigned device number, octal mode and nanosecond times. Changing this format can invalidate existing Undo receipts. Other hosts use the original rsync listing and `stat` checks. Failed or incomplete reads stop the operation. A refresh always reads the directory again.
 
 The `sparseFiles` preference defaults to true. `SyncPlan` captures it for the preview, sync, recovery capture and verification. Undo uses the setting at the time of its own review. `-S` changes physical allocation for written files. It does not change the logical size or force a copy of an unchanged file.
@@ -51,6 +53,8 @@ swift test
 
 ```sh
 PAIRSYNC_TEST_PEER=your-ssh-alias swift test --filter PeerTests
+# With the cable attached, require verified automatic selection.
+PAIRSYNC_TEST_THUNDERBOLT=1 PAIRSYNC_TEST_PEER=your-mac.local swift test --filter PeerTests
 ```
 
 ## Test the packaged window

@@ -20,6 +20,33 @@ final class WorkspaceTests: XCTestCase {
         return ws
     }
 
+    func testLogVisibilityRemembersBothChoices() async throws {
+        let domain = "PairSyncLog.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let first = TransferLog(defaults: preferences)
+        XCTAssertFalse(first.isVisible)
+        first.isVisible = true
+        let reopened = TransferLog(defaults: preferences)
+        XCTAssertTrue(reopened.isVisible)
+        reopened.isVisible = false
+        XCTAssertFalse(TransferLog(defaults: preferences).isVisible)
+    }
+
+    func testProgressShowsFirstThenLatestFileAndByteCountInBurst() async throws {
+        let display = ProgressDisplay(total: 20_000, staged: 500)
+        XCTAssertEqual(display.visible.completed, 500)
+        display.update { $0.update(bytes: 501, item: "First") }
+        for file in 502...10_000 {
+            display.update { $0.update(bytes: Int64(file), item: "File \(file)") }
+        }
+        display.update { $0.update(bytes: 10_001, item: nil) }
+        XCTAssertEqual(display.visible.item, "First")
+        XCTAssertEqual(display.visible.completed, 501)
+        try await waitFor { display.visible.item == "File 10000" }
+        XCTAssertEqual(display.visible.completed, 10_001)
+    }
+
     func testViewSizeDefaultsToLargeAndPersistsWithoutChangingTheTransfer() async throws {
         let domain = "PairSyncSize.\(UUID())"
         let preferences = try XCTUnwrap(UserDefaults(suiteName: domain))
@@ -834,6 +861,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(ws.log.entries.contains { $0.message.contains("café") })
         XCTAssertTrue(ws.log.entries.contains { $0.message.hasPrefix("$ ") && $0.message.contains(" -S ") })
         XCTAssertEqual(ws.log.entries.last?.message, "✓ Sync completed")
+        XCTAssertFalse(ws.log.isVisible, "A transfer must leave a collapsed log closed")
         XCTAssertTrue(ws.left.selection.isEmpty)
         XCTAssertTrue(ws.left.selectionNeedsReview)
         XCTAssertThrowsError(try ws.left.scope(), "Clearing the checks must not select the entire folder")

@@ -2,6 +2,7 @@ import Foundation
 
 struct SSH: Equatable, Sendable {
     let config: String?
+    var thunderbolt: ThunderboltRoute?
 
     init(config: String? = nil) {
         self.config = config
@@ -10,12 +11,13 @@ struct SSH: Equatable, Sendable {
     /// ssh never has a terminal. Share the authenticated connection across folder loads.
     var options: [String] {
         var options = config.map { ["-F", $0] } ?? []
+        if let thunderbolt { options += thunderbolt.options }
         options += [
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
             "-o", "ClearAllForwardings=yes", "-o", "UpdateHostKeys=no"
         ]
         if let dir = Self.controlDirectory {
-            options += ["-o", "ControlMaster=auto", "-o", "ControlPath=\(dir)/%C", "-o", "ControlPersist=60"]
+            options += ["-o", "ControlMaster=auto", "-o", "ControlPath=\(dir)/\(thunderbolt?.socket ?? "%C")", "-o", "ControlPersist=60"]
         }
         return options
     }
@@ -47,7 +49,7 @@ struct SSH: Equatable, Sendable {
 /// A connected host is a value. Plans and delete confirmations keep their own copy.
 struct RemoteHost: Equatable, Sendable {
     let name: String
-    let ssh: SSH
+    private(set) var ssh: SSH
     var rsync: RsyncBinary?
     var rsyncPath: String? { rsync?.rawValue }
     private(set) var isThisMac: Bool
@@ -78,12 +80,13 @@ struct RemoteHost: Equatable, Sendable {
 
     private static let sessionProbe = #"/usr/sbin/sysctl -n kern.bootsessionuuid 2>/dev/null || uname -n"#
 
-    private func shell(_ script: String, input: Data? = nil, connecting: Bool = false) async throws -> String {
+    func shell(_ script: String, input: Data? = nil, connecting: Bool = false) async throws -> String {
         let command = Command("/usr/bin/ssh", ssh.options + [name, "sh -c \(shellQuote(script))"], input: input)
         return try await command.run().sshOutput(for: name, connecting: connecting)
     }
 
-    mutating func connect() async throws -> String {
+    mutating func connect(preferThunderbolt: Bool = true) async throws -> String {
+        ssh.thunderbolt = nil
         let script = #"""
         printf 'PairSync\0%s\0%s\0' "$PWD" "$(\#(Self.sessionProbe))"
         for p in /opt/homebrew/bin/rsync /opt/local/bin/rsync; do
@@ -105,6 +108,10 @@ struct RemoteHost: Equatable, Sendable {
         isThisMac = isThisMac || fields[2] == Self.localBootSession
         rsync = RsyncBinary(rawValue: fields[3])
         supportsBatchMetadata = fields[4] == "batch"
+        if preferThunderbolt, let direct = try await preferredSSH(session: fields[2], home: fields[1]) {
+            ssh = direct
+        }
+        try Task.checkCancellation()
         return fields[1]
     }
 

@@ -35,7 +35,15 @@ final class PeerTests: XCTestCase {
         var host = try XCTUnwrap(RemoteHost(name, ssh: ssh))
         _ = try await host.connect()
         let remoteRoot = "/tmp/pairsync-peer-\(UUID())"
-        let options = ssh.options + [name]
+        let options = host.ssh.options + [name]
+        if env["PAIRSYNC_TEST_THUNDERBOLT"] == "1" {
+            let route = try XCTUnwrap(host.ssh.thunderbolt, "Expected automatic Thunderbolt selection")
+            let actual = try await Command("/usr/bin/ssh", options + [#"printf '%s' "$SSH_CONNECTION""#]).run().output()
+            let addresses = actual.split(separator: " ").map(String.init)
+            XCTAssertEqual(addresses.first, route.local)
+            XCTAssertEqual(addresses.dropFirst(2).first, route.peer)
+            XCTAssertEqual(host.name, name)
+        }
         _ = try await Command("/usr/bin/ssh", options + ["mkdir -m 700 \(remoteRoot)"]).run().output()
         addTeardownBlock {
             _ = try await Command("/usr/bin/ssh", options + ["rm -r \(remoteRoot)"]).run().output()
