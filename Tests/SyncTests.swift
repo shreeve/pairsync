@@ -1,143 +1,162 @@
 import XCTest
 @testable import PairSync
 
-final class SyncArgumentTests: XCTestCase {
-    private func local(_ dir: String) -> SyncEndpoint { SyncEndpoint(host: nil, dir: dir) }
-    private func remote(_ dir: String, rsync: String? = "/opt/homebrew/bin/rsync") -> SyncEndpoint {
-        var host = RemoteHost("me@server")!
-        host.rsyncPath = rsync
-        return SyncEndpoint(host: host, dir: dir)
+@MainActor
+final class SyncPlanTests: XCTestCase {
+    func testExplicitScopeAndComparison() throws {
+        let folder = try SyncPlan(from: .init(dir: "/src"), to: .init(dir: "/dst/"), mode: .force, scope: .folder)
+        let preview = folder.command(dryRun: true)
+        XCTAssertNil(preview.input)
+        XCTAssertEqual(preview.arguments.suffix(2), ["/src/", "/dst/"])
+        XCTAssertTrue(preview.arguments.contains("--delete"))
+        XCTAssertTrue(preview.arguments.contains("--dry-run"))
+        XCTAssertFalse(preview.arguments.contains("--checksum"))
+        let transfer = folder.command(dryRun: false, deletionLimit: 4)
+        XCTAssertTrue(transfer.arguments.contains("--max-delete=4"))
+        XCTAssertFalse(transfer.arguments.contains("--dry-run"))
+
+        let selection = try SyncPlan(from: .init(dir: "/src"), to: .init(dir: "/dst"), mode: .slurp,
+                                     scope: .selection(["x", "y z", "new\nline", "#123"]), checksum: true)
+        let selected = selection.command(dryRun: true)
+        XCTAssertTrue(selected.arguments.contains("--checksum"))
+        XCTAssertTrue(selected.arguments.contains("--files-from=-"))
+        XCTAssertTrue(selected.arguments.contains("--from0"))
+        XCTAssertFalse(selected.arguments.contains("--delete"))
+        XCTAssertEqual(selected.input, Data("./x\0./y z\0./new\nline\0./#123\0".utf8))
+        XCTAssertEqual(selected.input, selection.command(dryRun: false).input)
     }
 
-    func testWholeFolderCopiesContents() throws {
-        let args = try rsyncArguments(mode: .force, from: local("/a/src"), items: [], to: local("/b/dst"))
-        XCTAssertEqual(args, SyncMode.force.rsyncFlags + ["/a/src/", "/b/dst/"])
+    func testRemoteOptionsAndUnsupportedCombinations() throws {
+        let host = try XCTUnwrap(RemoteHost("me@server"))
+        let remote = SyncEndpoint(host: host, dir: "/srv/app")
+        let local = SyncEndpoint(dir: "/tmp")
+        let args = try SyncPlan(from: remote, to: local, mode: .slurp, scope: .selection(["log"])).command(dryRun: true).arguments
+        XCTAssertTrue(args.contains(host.ssh.rsh))
+        XCTAssertEqual(args.suffix(2), ["me@server:./", "/tmp/"])
+        XCTAssertTrue(args.contains { $0.hasPrefix("--rsync-path=") && $0.hasSuffix("'/srv/app' rsync") })
+        XCTAssertThrowsError(try SyncPlan(from: remote, to: remote, mode: .slurp, scope: .folder))
+        XCTAssertThrowsError(try SyncPlan(from: remote, to: .init(dir: "/"), mode: .force, scope: .folder))
+        let path = "/srv/a b/'/x[1]/star*?\\\n"
+        XCTAssertTrue(host.rsyncOptions(in: path).contains { $0.contains(shellQuote(path)) })
     }
 
-    func testSelectedItemsCopyTheItemsThemselves() throws {
-        let args = try rsyncArguments(mode: .slurp, from: local("/a"), items: ["/a/x", "/a/y z"], to: local("/b/"))
-        XCTAssertEqual(args, SyncMode.slurp.rsyncFlags + ["/a/x", "/a/y z", "/b/"])
+    func testInvalidSelectionNeverBroadensToFolder() {
+        for names in [[], [""], ["."], [".."], ["/full/path"], ["x/y"], ["a\0b"], ["a", "a"]] {
+            XCTAssertThrowsError(try SyncPlan(from: .init(dir: "/a"), to: .init(dir: "/b"), mode: .force, scope: .selection(names)))
+        }
+        for dir in ["", "relative", "/a/../b", "/bad\0name"] {
+            XCTAssertThrowsError(try SyncPlan(from: .init(dir: dir), to: .init(dir: "/b"), mode: .force, scope: .folder))
+        }
     }
 
-    func testRemoteSideUsesSharedSSHOptionsAndDetectedRsync() throws {
-        let args = try rsyncArguments(mode: .slurp, from: remote("/srv/app"), items: ["/srv/app/log"], to: local("/tmp"), dryRun: true)
-        XCTAssertEqual(args, SyncMode.slurp.rsyncFlags + ["--dry-run", "-e", SSH.rsh, "--rsync-path=/opt/homebrew/bin/rsync",
-                                                          "me@server:/srv/app/log", "/tmp/"])
-        let noRsync = try rsyncArguments(mode: .force, from: local("/a"), items: [], to: remote("/", rsync: nil))
-        XCTAssertEqual(noRsync.suffix(2), ["/a/", "me@server:/"])
-        XCTAssertFalse(noRsync.contains { $0.hasPrefix("--rsync-path") })
+    func testWholeFolderAndSelectedOverlapsInBothModes() async throws {
+        let root = try temporaryDirectory()
+        let parent = root + "/app"
+        let child = parent + "/app"
+        try createFolder(child + "/deep")
+        try createFolder(parent + "/other")
+        try createFolder(root + "/apple")
+        for mode in SyncMode.allCases {
+            for (source, destination, scope) in [
+                (root, root, SyncScope.folder), (parent, root, .folder), (root, child, .folder),
+                (parent, parent + "/", .selection(["app"])), (parent, root, .selection(["app"])),
+                (parent, child + "/deep", .selection(["app"]))
+            ] {
+                let plan = try SyncPlan(from: .init(dir: source), to: .init(dir: destination), mode: mode, scope: scope)
+                await assertBlocked(plan)
+            }
+            let safe = try SyncPlan(from: .init(dir: parent), to: .init(dir: root), mode: mode, scope: .selection(["other"]))
+            _ = try await safe.validateFolders()
+            let sibling = try SyncPlan(from: .init(dir: parent), to: .init(dir: root + "/apple"), mode: mode, scope: .folder)
+            _ = try await sibling.validateFolders()
+        }
     }
 
-    func testRemoteWildcardsAreEscaped() {
-        let host = RemoteHost("me@server")!
-        XCTAssertEqual(host.rsyncPath("/srv/a b/c\\d"), "me@server:/srv/a b/c\\d", "no wildcard: backslash is literal")
-        XCTAssertEqual(host.rsyncPath("/srv/x[1]/star*?\\"), "me@server:/srv/x\\[1\\]/star\\*\\?\\\\")
+    func testSelectedLandingOnAncestorAndCaseAlias() async throws {
+        let root = try temporaryDirectory()
+        try createFolder(root + "/Case/CASE")
+        try createFolder(root + "/Case/nested/Case")
+        for mode in SyncMode.allCases {
+            let deep = try SyncPlan(from: .init(dir: root + "/Case/nested"), to: .init(dir: root), mode: mode, scope: .selection(["Case"]))
+            await assertBlocked(deep)
+            let folded = try SyncPlan(from: .init(dir: root + "/Case"), to: .init(dir: root), mode: mode, scope: .selection(["CASE"]))
+            if FileManager.default.fileExists(atPath: root + "/CASE") {
+                await assertBlocked(folded)
+            } else {
+                _ = try await folded.validateFolders()
+            }
+        }
     }
 
-    func testRemoteToRemoteIsRefused() {
-        XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: remote("/a"), items: [], to: remote("/b")))
+    func testOverlapCheckFollowsSymlinksAndProtectsTheLink() async throws {
+        let root = try temporaryDirectory()
+        try createFolder(root + "/real/inner")
+        try createFolder(root + "/aliases")
+        let alias = root + "/aliases/link"
+        try FileManager.default.createSymbolicLink(atPath: alias, withDestinationPath: root + "/real")
+        for dir in ["/real", "/aliases"] {
+            let plan = try SyncPlan(from: .init(dir: alias + "/inner"), to: .init(dir: root + dir), mode: .force, scope: .folder)
+            await assertBlocked(plan)
+        }
     }
 
-    func testOverlappingLocalFoldersAreRefused() throws {
-        // Into itself, for either mode.
-        XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: local("/p"), items: [], to: local("/p")))
-        XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: local("/p"), items: [], to: local("/p/backup")))
-        XCTAssertThrowsError(try rsyncArguments(mode: .force, from: local("/"), items: [], to: local("/p")))
-        // Force into a parent would delete the source; Slurp just copies.
-        XCTAssertThrowsError(try rsyncArguments(mode: .force, from: local("/p/sub"), items: [], to: local("/p")))
-        XCTAssertNoThrow(try rsyncArguments(mode: .slurp, from: local("/p/sub"), items: [], to: local("/p")))
-        // Selections: same folder, or a folder into itself.
-        XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: local("/p"), items: ["/p/a"], to: local("/p/")))
-        XCTAssertThrowsError(try rsyncArguments(mode: .slurp, from: local("/p"), items: ["/p/a"], to: local("/p/a/deep")))
-        XCTAssertNoThrow(try rsyncArguments(mode: .force, from: local("/p/sub"), items: ["/p/sub/a"], to: local("/p")))
-        // Force of /p/sub/sub into /p would land on /p/sub, the source, and --delete would empty it.
-        XCTAssertThrowsError(try rsyncArguments(mode: .force, from: local("/p/sub"), items: ["/p/sub/sub"], to: local("/p")))
-        XCTAssertThrowsError(try rsyncArguments(mode: .force, from: local("/p/sub/deep"), items: ["/p/sub/deep/sub"], to: local("/p")))
-        XCTAssertNoThrow(try rsyncArguments(mode: .slurp, from: local("/p/sub"), items: ["/p/sub/sub"], to: local("/p")))
-        XCTAssertNoThrow(try rsyncArguments(mode: .force, from: local("/p/ab"), items: [], to: local("/p/a")))
-    }
-
-    func testOverlapCheckSeesThroughSymlinks() throws {
-        let dir = try temporaryDirectory()
-        try FileManager.default.createDirectory(atPath: dir + "/real/inner", withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(atPath: dir + "/alias", withDestinationPath: dir + "/real")
-        XCTAssertThrowsError(try rsyncArguments(mode: .force, from: local(dir + "/alias/inner"), items: [], to: local(dir + "/real")))
+    func testUnicodeCollisionsRespectVolumeCaseRules() throws {
+        let root = try temporaryDirectory()
+        let sensitive = pathconf(root, _PC_CASE_SENSITIVE) == 1
+        var names = DestinationNames(directory: .init(dir: root))
+        for (one, two) in [("Case", "case"), ("straße", "strasse"), ("σ", "ς"), ("μ", "µ")] {
+            try names.insert(one)
+            try names.insert(one)
+            if sensitive {
+                try names.insert(two)
+            } else {
+                XCTAssertThrowsError(try names.insert(two), one)
+            }
+        }
+        try names.insert("café")
+        XCTAssertThrowsError(try names.insert("cafe\u{301}")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Unicode"))
+        }
+        try names.insert("cafe")
     }
 }
 
-@MainActor
-final class SyncManagerTests: XCTestCase {
-    /// Runs a sync the way the app does and waits for it to finish.
-    private func sync(_ manager: SyncManager, _ arguments: [String]) async -> Bool {
-        var succeeded = false
-        manager.run(arguments, title: "test") { succeeded = $0 }
-        while manager.isSyncing { try? await Task.sleep(for: .milliseconds(20)) }
-        return succeeded
+extension XCTestCase {
+    func createFolder(_ path: String) throws {
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     }
 
-    func testForceMirrorsAndDeletesExtras() async throws {
-        try XCTSkipIf(rsyncTool == "/usr/bin/rsync", "needs rsync 3 (brew install rsync)")
-        let root = try temporaryDirectory()
-        let fm = FileManager.default
-        try fm.createDirectory(atPath: root + "/src/sub", withIntermediateDirectories: true)
-        try fm.createDirectory(atPath: root + "/dst/stale", withIntermediateDirectories: true)
-        try Data("new".utf8).write(to: URL(fileURLWithPath: root + "/src/sub/café.txt"))
-        try Data("old".utf8).write(to: URL(fileURLWithPath: root + "/dst/stale/x"))
-
-        let manager = SyncManager()
-        let args = try rsyncArguments(mode: .force, from: SyncEndpoint(dir: root + "/src"), items: [], to: SyncEndpoint(dir: root + "/dst"))
-        let ok = await sync(manager, args)
-        XCTAssertTrue(ok, manager.logs.map(\.message).joined(separator: "\n"))
-        XCTAssertTrue(fm.fileExists(atPath: root + "/dst/sub/café.txt"))
-        XCTAssertFalse(fm.fileExists(atPath: root + "/dst/stale"))
-        XCTAssertTrue(manager.logs.contains { $0.message == "sub/café.txt" }, "non-ASCII output survives")
-        XCTAssertTrue(manager.logs.contains { $0.message == "deleting stale/" })
-        XCTAssertEqual(manager.logs.last?.message, "✓ Sync completed successfully", "exit is reported after all output")
+    func write(_ path: String, _ text: String = "") throws {
+        try Data(text.utf8).write(to: URL(fileURLWithPath: path))
     }
 
-    func testDryRunChangesNothing() async throws {
-        try XCTSkipIf(rsyncTool == "/usr/bin/rsync", "needs rsync 3 (brew install rsync)")
-        let root = try temporaryDirectory()
-        try FileManager.default.createDirectory(atPath: root + "/src", withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: root + "/dst", withIntermediateDirectories: true)
-        try Data().write(to: URL(fileURLWithPath: root + "/src/a"))
-        try Data().write(to: URL(fileURLWithPath: root + "/dst/b"))
-        let args = try rsyncArguments(mode: .force, from: SyncEndpoint(dir: root + "/src"), items: [],
-                                      to: SyncEndpoint(dir: root + "/dst"), dryRun: true)
-        let ok = await sync(SyncManager(), args)
-        XCTAssertTrue(ok)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root + "/dst"), ["b"])
+    func requireTools() throws {
+        try XCTSkipIf(rsyncTool == "/usr/bin/rsync", "Install rsync 3 to run integration tests.")
     }
 
-    func testPartialTransferIsAWarningNotAFailure() async throws {
-        try XCTSkipIf(rsyncTool == "/usr/bin/rsync", "needs rsync 3 (brew install rsync)")
-        let root = try temporaryDirectory()
-        try FileManager.default.createDirectory(atPath: root + "/src", withIntermediateDirectories: true)
-        try Data().write(to: URL(fileURLWithPath: root + "/src/ok"))
-        try Data().write(to: URL(fileURLWithPath: root + "/src/locked"))
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root + "/src/locked")
-        let manager = SyncManager()
-        let args = try rsyncArguments(mode: .slurp, from: SyncEndpoint(dir: root + "/src"), items: [], to: SyncEndpoint(dir: root + "/dst"))
-        let ok = await sync(manager, args)
-        XCTAssertFalse(ok)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/dst/ok"))
-        XCTAssertTrue(manager.logs.last?.message.hasPrefix("⚠ Sync finished, but some files were not transferred (exit: 23)") == true)
+    @MainActor
+    func assertBlocked(_ plan: SyncPlan, file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await plan.validateFolders()
+            XCTFail("Allowed unsafe plan \(plan)", file: file, line: line)
+        } catch {
+            XCTAssertTrue(error is UserError, error.localizedDescription, file: file, line: line)
+        }
     }
 
-    func testFailureAndLargeOutput() async throws {
-        let manager = SyncManager()
-        let ok = await sync(manager, ["--no-such-option"])
-        XCTAssertFalse(ok)
-        XCTAssertTrue(manager.logs.last?.message.hasPrefix("✗ Sync failed") == true)
+    @MainActor
+    func assertStale(_ preview: SyncPreview, file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await preview.verifiedCommand()
+            XCTFail("A changed item escaped review", file: file, line: line)
+        } catch {
+            XCTAssertTrue(error is UserError, error.localizedDescription, file: file, line: line)
+        }
+    }
 
-        // More output than a pipe holds must stream without stalling.
-        try XCTSkipIf(rsyncTool == "/usr/bin/rsync", "needs rsync 3 (brew install rsync)")
-        let root = try temporaryDirectory()
-        try FileManager.default.createDirectory(atPath: root + "/src", withIntermediateDirectories: true)
-        for i in 0..<3000 { try Data().write(to: URL(fileURLWithPath: root + "/src/a-fairly-long-file-name-\(i)")) }
-        let args = try rsyncArguments(mode: .slurp, from: SyncEndpoint(dir: root + "/src"), items: [], to: SyncEndpoint(dir: root + "/dst"))
-        let copied = await sync(manager, args)
-        XCTAssertTrue(copied)
-        XCTAssertEqual(manager.logs.filter { $0.message.hasPrefix("a-fairly-long-file-name-") }.count, 3000)
+    @MainActor
+    func apply(_ preview: SyncPreview, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let result = try await preview.verifiedCommand().run()
+        XCTAssertEqual(result.status, 0, result.err, file: file, line: line)
     }
 }

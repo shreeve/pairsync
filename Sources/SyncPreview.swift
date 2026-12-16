@@ -1,0 +1,147 @@
+import Foundation
+
+struct FileChange: Equatable, Sendable {
+    enum Kind: String, CaseIterable, Sendable {
+        case delete = "Delete"
+        case replace = "Replace"
+        case update = "Update"
+        case add = "Add"
+        case metadata = "Metadata"
+    }
+
+    var kind: Kind
+    let path: String
+    let flags: String
+    let size: Int64
+    let modified: String
+
+    var isDirectory: Bool { path.hasSuffix("/") }
+    var isLink: Bool { flags.dropFirst().first == "L" }
+    var unchanged: Bool { flags.hasSuffix("         ") }
+    var transfersFile: Bool { flags.dropFirst().first == "f" && kind != .metadata }
+    var name: String { isDirectory ? String(path.dropLast()) : path }
+
+    /// Match --out-format=PS|%i|%l|%M|%n. Older remote receivers report deletions
+    /// without honoring the format. Never silently drop an unrecognized change.
+    init(_ line: Substring) throws {
+        let invalid = UserError("Can't interpret this rsync preview line. \(line.prefix(160))")
+        let rawName: String
+        if line.hasPrefix("*deleting ") {
+            kind = .delete
+            flags = "*deleting"
+            size = 0
+            modified = ""
+            rawName = String(line.dropFirst("*deleting ".count))
+        } else {
+            guard line.hasPrefix("PS|") else { throw invalid }
+            let fields = line.utf8.dropFirst(3).split(separator: 124, maxSplits: 3, omittingEmptySubsequences: false)
+                .map { String(decoding: $0, as: UTF8.self) }
+            guard fields.count == 4, fields[0].count == 11, let length = Int64(fields[1]) else { throw invalid }
+            flags = fields[0]
+            size = length
+            modified = fields[2]
+            rawName = fields[3]
+            if flags == "*deleting  " {
+                kind = .delete
+            } else if flags.hasSuffix("+++++++++") {
+                kind = .add
+            } else if flags.hasPrefix(".") {
+                kind = .metadata
+            } else if let first = flags.first, "<>ch".contains(first) {
+                kind = .update
+            } else {
+                throw invalid
+            }
+        }
+        path = try rsyncName(rawName[...], legacyDeletion: flags == "*deleting")
+        guard (path == "./" && kind == .metadata) || name.isRelativeItemPath
+        else { throw invalid }
+    }
+}
+
+struct SyncPreview: Equatable, Sendable {
+    let plan: SyncPlan
+    let folders: FolderPair
+    let changes: [FileChange]
+    let counts: [FileChange.Kind: Int]
+    let sourceVersions: FileVersions
+    let destinationVersions: FileVersions
+
+    var deletions: Int { counts[.delete, default: 0] }
+    var replacements: Int { counts[.replace, default: 0] }
+    var hasDestructiveChanges: Bool { deletions + replacements > 0 }
+
+    /// Recheck both identities and the itemized changes. The same paths can point
+    /// at different folders between review and confirmation, even without navigation.
+    func verifiedCommand(beforeTransfer: (@Sendable () throws -> Void)? = nil) async throws -> Command {
+        guard !changes.isEmpty else { throw UserError("There are no changes to apply.") }
+        guard try await plan.preview() == self, try await plan.validateFolders() == folders else {
+            throw UserError("The folders or proposed changes have changed. Review a new preview before syncing.")
+        }
+        return plan.command(dryRun: false, deletionLimit: deletions, folders: folders, beforeTransfer: beforeTransfer)
+    }
+}
+
+extension SyncPlan {
+    func preview() async throws -> SyncPreview {
+        try requireRsync()
+        let folders = try await validateFolders()
+        let result = try await command(dryRun: true, folders: folders).run()
+        let output = try result.output()
+        var changes: [FileChange] = []
+        var deleted = Set<String>()
+        var newDirectories = Set<String>()
+        var names = DestinationNames(directory: destination)
+        let allowed: Set<String>? = if case .recovery(let paths) = scope { Set(paths) } else { nil }
+        for line in output.split(separator: "\n") {
+            try Task.checkCancellation()
+            let change = try FileChange(line)
+            if let allowed, change.name != ".", !allowed.contains(change.name) {
+                throw UserError("Recovery stopped because rsync included an unexpected path, “\(change.path.displayPath)”.")
+            }
+            // openrsync can report the same deletion twice for a type replacement.
+            if change.kind == .delete, !deleted.insert(change.path).inserted { continue }
+            try names.insert(change.name)
+            if change.unchanged { continue }
+            if change.kind == .add, change.isDirectory { newDirectories.insert(change.name) }
+            changes.append(change)
+        }
+
+        // rsync's +++++++++ means a new object of this type. A different type may
+        // already occupy that path. Never probe through a link being replaced.
+        let candidates = changes.compactMap { change -> String? in
+            guard change.kind == .add else { return nil }
+            let name = change.name
+            if newDirectories.contains((name as NSString).deletingLastPathComponent) { return nil }
+            return name
+        }
+        let existing: Set<String>
+        if let host = destination.host {
+            existing = try await host.paths(candidates, in: destination.dir, matching: .existing)
+        } else {
+            existing = try Set(candidates.filter { path in
+                try Task.checkCancellation()
+                return try FileID.read(destination.dir.withSlash + path) != nil
+            })
+        }
+        var counts: [FileChange.Kind: Int] = [:]
+        for i in changes.indices {
+            if changes[i].kind == .add, existing.contains(changes[i].name) {
+                changes[i].kind = .replace
+            }
+            counts[changes[i].kind, default: 0] += 1
+        }
+        if counts[.delete] != nil || counts[.replace] != nil {
+            try await source.requireReadable(changes.filter(\.transfersFile).map(\.name))
+        }
+        // Surface destructive operations first, even when rsync reports them last.
+        let groups = Dictionary(grouping: changes, by: \.kind)
+        let ordered = FileChange.Kind.allCases.flatMap { groups[$0] ?? [] }
+        let incoming = ordered.compactMap { $0.kind == .delete ? nil : $0.name }
+        let outgoing = ordered.compactMap { $0.kind == .add ? nil : $0.name }
+        async let sourceVersions = FileVersions(incoming, at: source)
+        async let destinationVersions = FileVersions(outgoing, at: destination)
+        return try await SyncPreview(plan: self, folders: folders, changes: ordered, counts: counts,
+                                     sourceVersions: sourceVersions, destinationVersions: destinationVersions)
+    }
+}

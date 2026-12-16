@@ -12,6 +12,10 @@ DerivedData/
 # Build output
 dist/
 
+# Private signing and notarization exports
+*.p12
+*.p8
+
 # macOS
 .DS_Store
 *.dSYM

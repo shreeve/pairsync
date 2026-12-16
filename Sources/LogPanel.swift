@@ -1,103 +1,49 @@
 import SwiftUI
 
 struct LogPanel: View {
-    @EnvironmentObject var syncManager: SyncManager
-    @EnvironmentObject var theme: ThemeManager
+    let log: TransferLog
+    @State private var follow = true
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
+            Divider()
             HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 11))
-                        .foregroundColor(.cyan)
-                    Text("Sync Log")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(theme.text2)
+                Label("Sync log", systemImage: "terminal").fontWeight(.medium)
+                if log.omitted > 0 {
+                    Text("\(log.omitted) earlier lines omitted").foregroundStyle(.secondary)
                 }
-
                 Spacer()
-
-                if syncManager.isSyncing {
-                    HStack(spacing: 5) {
-                        ProgressView().scaleEffect(0.45).tint(.cyan)
-                        Text(syncManager.progress)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(.cyan)
-                            .lineLimit(1)
-                    }
-
-                    Button { syncManager.cancel() } label: {
-                        Text("Cancel")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(.red)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 3).fill(Color.red.opacity(0.15)))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button { syncManager.clearLogs() } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 10))
-                        .foregroundColor(theme.textMuted)
-                }
-                .buttonStyle(.plain)
-
-                Button { withAnimation { syncManager.showingLog = false } } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(theme.textMuted)
-                }
-                .buttonStyle(.plain)
+                Toggle("Follow output", isOn: $follow)
+                Button("Clear", action: log.clear).disabled(log.entries.isEmpty)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(theme.bgHeader)
-
-            Divider().background(theme.border1)
-
-            // Log content
-            ScrollViewReader { proxy in
+            .controlSize(.small)
+            .font(.callout)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            Divider()
+            ScrollViewReader { scroller in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(syncManager.logs) { log in
-                            LogLine(log: log).id(log.id)
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(log.entries) { entry in
+                            HStack(alignment: .top, spacing: 14) {
+                                Text(entry.time, format: .dateTime.hour().minute().second())
+                                    .foregroundStyle(.secondary)
+                                Text(entry.message)
+                                    .foregroundStyle(entry.isError ? Color.red : .primary)
+                                    .textSelection(.enabled)
+                            }
+                            .id(entry.id)
                         }
                     }
-                    .padding(10)
+                    .font(.caption.monospaced())
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                 }
-                .onChange(of: syncManager.logs.last?.id) {
-                    if let last = syncManager.logs.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
+                .background(.background)
+                .onChange(of: follow ? log.entries.last?.id : nil, initial: true) { _, id in
+                    if let id { scroller.scrollTo(id, anchor: .bottom) }
                 }
             }
-            .background(theme.bg2)
         }
-        .background(theme.bg1)
-        .overlay(Rectangle().fill(theme.border2).frame(height: 1), alignment: .top)
-    }
-}
-
-struct LogLine: View {
-    @EnvironmentObject var theme: ThemeManager
-    let log: SyncLog
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(log.time)
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundColor(theme.textMuted.opacity(0.5))
-                .frame(width: 55, alignment: .leading)
-
-            Text(log.message)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundColor(log.isError ? .red : theme.text3)
-                .textSelection(.enabled)
-        }
-        .padding(.vertical, 1)
     }
 }

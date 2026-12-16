@@ -1,84 +1,126 @@
 import SwiftUI
 
 struct ContentView: View {
-    @EnvironmentObject var syncManager: SyncManager
-    @EnvironmentObject var theme: ThemeManager
-    @StateObject private var leftBrowser = FileBrowserViewModel()
-    @StateObject private var rightBrowser = FileBrowserViewModel()
-    @State private var showingSettings = false
-    @State private var syncDirection: SyncDirection = .leftToRight
+    @Environment(Workspace.self) private var workspace
+    @AppStorage("appTheme") private var theme: AppTheme = .system
 
     var body: some View {
-        ZStack {
-            // Background
-            LinearGradient(colors: [theme.bg1, theme.bg2], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+        @Bindable var workspace = workspace
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                FileBrowserPane(side: .left)
+                SyncControls()
+                FileBrowserPane(side: .right)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(minHeight: 360)
+            .disabled(workspace.locked)
 
-            VStack(spacing: 0) {
-                titleBar
+            if workspace.log.isVisible {
+                LogPanel(log: workspace.log)
+                    .frame(height: 190)
+            }
 
-                HStack(spacing: 0) {
-                    FileBrowserPane(viewModel: leftBrowser, side: .left)
-                    SyncControls(leftBrowser: leftBrowser, rightBrowser: rightBrowser, direction: $syncDirection)
-                    FileBrowserPane(viewModel: rightBrowser, side: .right)
+            Divider()
+            statusBar
+        }
+        .frame(minWidth: 920, minHeight: 520)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Toggle(isOn: $workspace.showHidden) {
+                    Label("Show Hidden Files", systemImage: workspace.showHidden ? "eye" : "eye.slash")
                 }
+                .help("Show hidden files (⇧⌘.)")
+                .disabled(workspace.locked)
 
-                if syncManager.showingLog {
-                    LogPanel()
-                        .frame(height: 180)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                Menu {
+                    Picker("Appearance", selection: $theme) {
+                        ForEach(AppTheme.allCases, id: \.self) { Text($0.rawValue) }
+                    }
+                } label: {
+                    Label("Appearance", systemImage: "circle.lefthalf.filled")
                 }
+                .help("Appearance")
+
+                Button { workspace.showingSettings = true } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .help("Settings (⌘,)")
+                .disabled(workspace.locked)
             }
         }
-        .sheet(isPresented: $showingSettings) { SettingsSheet() }
-        .animation(.easeInOut(duration: 0.25), value: syncManager.showingLog)
+        .sheet(isPresented: $workspace.showingSettings) { SettingsSheet() }
+        .sheet(item: Binding(get: { workspace.review }, set: { _ in workspace.dismissReview() })) { review in
+            PreviewSheet(review: review)
+        }
+        .sheet(item: Binding(get: { workspace.deletion }, set: { _ in workspace.dismissDeletion() })) { deletion in
+            DeleteSheet(request: deletion)
+        }
+        .alert("PairSync", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
+            Button("OK") {}
+        } message: {
+            Text(workspace.error ?? "")
+        }
     }
 
-    private var titleBar: some View {
-        ZStack {
-            // Centered title
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(LinearGradient(colors: [.cyan, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
-
-                Text("PairSync")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(theme.text1)
+    private var statusBar: some View {
+        HStack(spacing: 10) {
+            if workspace.isWorking {
+                ProgressView().controlSize(.small)
+                Text(workspace.activity.rawValue).fontWeight(.medium)
+                Text(workspace.progress)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } else {
+                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary)
+                Text(workspace.status)
             }
-
-            // Right-aligned buttons
-            HStack {
-                Spacer()
-
-                HStack(spacing: 12) {
-                    // Theme toggle
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            theme.theme = theme.isDark ? .light : .dark
-                        }
-                    } label: {
-                        Image(systemName: theme.isDark ? "sun.max.fill" : "moon.fill")
-                            .font(.system(size: 13))
-                            .foregroundColor(theme.isDark ? .yellow : .indigo)
-                    }
-                    .buttonStyle(.plain)
-                    .help(theme.isDark ? "Switch to Light Mode" : "Switch to Dark Mode")
-
-                    // Settings
-                    Button { showingSettings = true } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 13))
-                            .foregroundColor(theme.text3)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Settings")
+            Spacer()
+            if workspace.activity.canCancel {
+                Button("Cancel", role: .cancel) { workspace.cancel() }
+                    .keyboardShortcut(.cancelAction)
+            } else if workspace.hasUndo && !workspace.isWorking {
+                Button { workspace.undoLastSync() } label: {
+                    Label("Undo Last Sync…", systemImage: "arrow.uturn.backward")
                 }
-                .padding(.trailing, 16)
+                .disabled(workspace.locked)
+                .help("Preview the changes needed to undo the last sync")
+            }
+            Button { workspace.log.isVisible.toggle() } label: {
+                Label(workspace.log.isVisible ? "Hide Log" : "Show Log", systemImage: "terminal")
             }
         }
-        .frame(height: 36)
-        .background(theme.bgHeader.opacity(0.9))
-        .overlay(Rectangle().fill(theme.border2).frame(height: 1), alignment: .bottom)
+        .font(.callout)
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .frame(height: 38)
+    }
+}
+
+private struct DeleteSheet: View {
+    @Environment(Workspace.self) private var workspace
+    let request: Deletion
+
+    var body: some View {
+        let permanent = request.endpoint.host != nil
+        VStack(alignment: .leading, spacing: 14) {
+            Label(permanent ? "Delete permanently?" : "Move to Trash?", systemImage: "trash")
+                .font(.title2.bold())
+            Text((request.endpoint.label.withSlash + request.item.name).displayPath)
+                .font(.body.monospaced())
+                .textSelection(.enabled)
+            if permanent {
+                Text("This will permanently remove the item and any contents from the remote host. You can't undo this.")
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { workspace.dismissDeletion() }.keyboardShortcut(.cancelAction)
+                Button(permanent ? "Delete" : "Move to Trash", role: .destructive) { workspace.remove(request) }
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
     }
 }

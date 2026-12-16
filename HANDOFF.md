@@ -1,32 +1,54 @@
-# Handoff
+# Maintainer guide
 
-Current state of the `revamp` branch (branched from `main` at `c0823d5`, 0.6.1). Not merged or pushed.
+Start with [README.md](README.md) for the user-visible behavior and [LAUNCH.md](LAUNCH.md) for packaging. This is a Swift 6 executable package with no third-party Swift dependencies.
 
-## State
-- `swift build`: 0 warnings. `./Scripts/test-remote.sh`: 24 tests pass (`swift test` alone skips the 7 SSH tests).
-- What changed and why: [CHANGELOG.md](CHANGELOG.md) (user-facing) and `git log c0823d5..revamp` (per commit).
-- How it works and how to build and test: [README.md](README.md), sections *Build from Source* and *How It Works*.
+## Follow a transfer
 
-## Verified
-- Everything the tests cover on macOS 27 / Apple Silicon: local and SSH listing, Force/Slurp both directions over SSH, the safety checks, and log streaming with large output.
-- `./Scripts/build-app.sh` makes an arm64, ad hoc signed bundle that passes `codesign --verify --deep --strict` and launches.
+1. `FileBrowserViewModel` owns one pane, including its endpoint, listing, visibility, selection, connection and revision. Navigation invalidates the old rows immediately. A late listing cannot replace a newer one. Losing the final selected item during refresh or filtering requires an explicit scope choice.
+2. `Workspace` in `Sync.swift` coordinates both panes, commands and the live log on the main actor. The menu and the middle controls call the same preview method. The review stores both pane revisions and a single immutable `SyncPlan`. Only the current review can be applied.
+3. `SyncPlan` builds the rsync command for a whole folder or a nonempty selection. The latter uses `-r --no-relative --from0 --files-from=-`. Each item starts with `./` to preserve names starting with a hash or semicolon. Selections never become separate process arguments.
+4. `PathSafety.swift` compares directory identities and both physical and browsed ancestors. For selections, check the actual landing paths. An existing symlink may itself be replaced. Do not assume path spelling, case folding alone or the absence of `--delete` makes a transfer safe.
+5. `SyncPreview.swift` parses itemized changes and confirms whether a new object would replace a different type. Repeated `--itemize-changes` during preview includes unchanged rows for detecting case collisions. A remote volume with unknown case rules is treated conservatively. The UI keeps complete counts and paths independently of the rolling log.
+6. `RecoveryStore.prepare` takes a private directory lock, saves displaced files and verifies the snapshot. `PreparedSync.verifiedCommand` then repeats the dry run and checks the proposed actions, folder identities and `FileVersion` stamps. A Force transfer also requests an rsync deletion limit based on the reviewed count. These checks reduce risks, but rsync cannot lock two live trees. External writes, shared mounts, network failures and partial changes remain possible.
+7. `Command.swift` owns process launch, separate stdout and stderr drains, streaming and cancellation. Blocking reads run outside Swift's cooperative pool. Input is an unlinked temporary file descriptor. Cancellation gives the rsync client one second to coordinate cleanup before signalling its remaining process group. Other commands receive group termination immediately. Escalation follows after three seconds in either case. The destination refreshes after a transfer, including partial or cancelled runs.
 
-## Not verified yet (needs a person)
-1. **The GUI itself.** No automated UI check was possible. Run `./Scripts/build-app.sh && open dist/PairSync.app`, then try:
-   - Force with a selection, and a whole-folder Force with Preview
-   - SSH connect (including a bad host, to see the error), then Disconnect
-   - ⇧⌘. (hidden files), Move to Trash, and the Light/Dark/System themes
-2. **A real remote Mac.** Tests used a throwaway sshd on 127.0.0.1 (an openrsync server and Homebrew rsync 3.5.1). Try one other Mac before release.
+`Remote.swift` keeps SSH options with the host. It recognizes connections back to this Mac using the current boot session. The remote rsync server starts in a literal, quoted directory and receives only `./` as the transfer path. This avoids wildcard expansion and newline loss. The server verifies the folder identity after changing directories. Local endpoints are checked immediately before process launch. The SSH control directory is short enough for Unix socket paths, private to the user and checked before reuse.
 
-Platform: macOS 27+ on Apple Silicon only (Intel and older macOS dropped deliberately).
+Context-menu removal is separate from sync. `Deletion.swift` binds the dialog to one endpoint, item and pane revision. Remote deletion checks both the directory and item inside the command that removes the item. Local deletion uses the Trash.
 
-## Open decisions
-- **Release:** bump `VERSION` in `Scripts/build-app.sh`, then move CHANGELOG *Unreleased* under it.
-- **Distribution:** a DMG downloaded from GitHub is ad hoc signed, so Gatekeeper blocks it. Building with `CODESIGN_IDENTITY="Developer ID Application: …"` and notarizing (`xcrun notarytool`) would fix that. The script supports the identity; notarization isn't scripted.
-- **Bundle ID** `com.pairsync.app` isn't a domain you own. It is also where preferences (theme, hidden files) are stored, so changing it resets them. Decide before 1.0.
-- **LAUNCH.md** is a general tutorial on app bundles that partly repeats `build-app.sh`. It could be folded into the README.
+## Recovery invariants
 
-## Gotchas
-- ssh control sockets live in `/tmp/pairsync-<uid>/` (the 104-byte socket-path limit rules out `$TMPDIR`). Deleting that folder is harmless.
-- `FileHandle.bytes.lines` stalls once a pipe's buffer fills. Keep the reader-thread approach in `SyncManager.stream`.
-- rsync expands `* ? [` in remote paths. Always build `host:path` with `RemoteHost.rsyncPath`.
+- Each capture creates a private dated directory with `Before/` and `Recovery.json`. A partial capture is discarded. A verified capture survives a later failure. Tests inject an isolated store. Never use personal folders for test transfers.
+- `RecoveryPaths` includes every affected relative path and its parents. Capture excludes additions. The post-transfer stamp excludes deletions. NUL-delimited, anchored include rules and a final exclusion protect unlisted siblings, even under `--delete`. The dry run rejects unexpected entries.
+- A lock on the recovery directory serializes writers across app instances. The existing `Latest.json` is unlinked just before the first possible destination write. Only a successful, checksum-verified sync publishes a new receipt. An undo saves its own manual recovery copy and consumes the previous receipt.
+- Undo requires the dated record to match the latest receipt, verifies saved and destination file stamps and checks the sets of additions and deletions. It uses a currently connected SSH host with the recorded name and checks the original folder identity. The receipt contains no login credentials or SSH options.
+- A selection leaves unrelated root siblings alone. Track the root's owner, group and mode even when its timestamp can change. For an explicit root metadata change, track the full stamp. File version hashes detect changed metadata and identities. Separate rsync checksum comparisons verify file contents.
+
+## Run the checks
+
+```sh
+swift build -Xswiftc -warnings-as-errors
+swift test
+./Scripts/test-remote.sh
+./Scripts/test-remote.sh -c release -Xswiftc -warnings-as-errors
+./Scripts/test-remote.sh --enable-code-coverage
+```
+
+- `swift test` skips SSH-dependent cases unless a test host is supplied. Install local rsync 3 for real transfers. Run as a normal user so permission checks are meaningful.
+- `test-remote.sh` starts a private sshd on loopback with ephemeral host and client keys, a pinned known-hosts file and an isolated starting directory. It forwards options such as `--filter RemoteTests` to SwiftPM. It shuts down the fixture on exit.
+- `ViewTests` mounts SwiftUI views in an offscreen AppKit window. These tests exercise native controls and bindings. Use a logged-in Mac for the full suite.
+- `PeerTests` is the only test designed to run on another Mac. Use the command below with a trusted SSH name. It creates its own UUID-named folder under `/tmp`, exercises selected Force and Slurp over SSH, verifies the returned bytes and undoes both directions. It checks permission changes, disconnected hosts and unrelated additions before removing its fixture. If the test process is forcibly killed, a scratch directory may remain.
+
+```sh
+PAIRSYNC_TEST_PEER=your-ssh-alias swift test --filter PeerTests
+```
+
+## Before releasing
+
+Use throwaway data. Include an unrelated destination sibling, a hidden item inside a selected folder, a file replacing a directory and a pair of equal-length files with matching timestamps but different bytes.
+
+- Check buttons and shortcuts in both directions. Click the current direction twice. Confirm that a pending SSH login blocks transfers and Disconnect returns to the previous local folder.
+- Compare Force and Slurp previews. Review hidden changes, filter by action, cancel and check the original bytes. Edit a reviewed item and confirm that a fresh preview is required.
+- Apply the file-versus-directory case. Verify the scope, refresh and live log. Try checksum comparison and cancel a large copy. A cancellation cannot roll back completed work. Inspect the destination for partial changes or a temporary file.
+- Try same-folder, parent, child, symlink and case-alias paths on both case-sensitive and case-insensitive volumes. Check that distinct, safe sibling copies still work.
+- Check keyboard focus, hidden-only folders, Trash and permanent-delete prompts, Light, Dark and System appearance. Verify the packaged app and DMG using the release guide.

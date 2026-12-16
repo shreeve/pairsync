@@ -1,31 +1,94 @@
 import XCTest
 @testable import PairSync
 
-/// Runs against a real ssh server; `Scripts/test-remote.sh` starts a throwaway one.
-/// Skipped unless PAIRSYNC_TEST_HOST (and optionally PAIRSYNC_TEST_SSH_CONFIG) are set.
-/// The host must be this Mac, since tests create files locally and read them remotely.
+/// Exercise both rsync implementations and the real SSH transport against a
+/// throwaway loopback host. Never run destructive fixtures on a different Mac.
+@MainActor
 final class RemoteTests: XCTestCase {
-    private static var configured = false
-    private var host: RemoteHost!
-
-    override func setUp() async throws {
+    private func connect() async throws -> RemoteHost {
         let env = ProcessInfo.processInfo.environment
-        guard let name = env["PAIRSYNC_TEST_HOST"] else { throw XCTSkip("set PAIRSYNC_TEST_HOST or run Scripts/test-remote.sh") }
-        if let config = env["PAIRSYNC_TEST_SSH_CONFIG"], !Self.configured {
-            SSH.extraOptions = ["-F", config]
-            Self.configured = true
-        }
-        host = try XCTUnwrap(RemoteHost(name))
+        guard let name = env["PAIRSYNC_TEST_HOST"] else { throw XCTSkip("Run Scripts/test-remote.sh for SSH tests.") }
+        let ssh = SSH(config: env["PAIRSYNC_TEST_SSH_CONFIG"])
+        var host = try XCTUnwrap(RemoteHost(name, ssh: ssh))
         let home = try await host.connect()
-        XCTAssertEqual(home, NSHomeDirectory())
+        guard host.isThisMac, home == env["PAIRSYNC_TEST_HOME"] else {
+            throw UserError("Remote tests require the loopback fixture on this Mac.")
+        }
+        return host
     }
 
-    func testConnectFindsRsync3() throws {
-        let rsync = try XCTUnwrap(host.rsyncPath, "no rsync 3 on the test host")
+    func testConnectFindsRsync3() async throws {
+        let host = try await connect()
+        let rsync = try XCTUnwrap(host.rsyncPath)
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: rsync))
+        XCTAssertTrue(host.rsyncOptions(in: "/tmp").contains { $0.hasSuffix(" " + rsync) })
+        XCTAssertNotEqual(host.ssh, SSH())
+    }
+
+    func testCancelInFlightSSHPushPreservesOriginalBytes() async throws {
+        var host = try await connect()
+        let root = try temporaryDirectory()
+        let source = root + "/large"
+        try Data(repeating: 0x42, count: 2_000_000).write(to: URL(fileURLWithPath: source))
+        for binary in [host.rsync, .system] {
+            host.rsync = binary
+            let target = root + "/target-\(UUID())"
+            try createFolder(target)
+            try write(target + "/large", "previous document")
+            let args = ["-ai", "--outbuf=L", "--bwlimit=128"] + host.rsyncOptions(in: target)
+            let command = Command(rsyncTool, args + [source, host.rsyncTarget])
+            let log = TransferLog()
+            let task = Task {
+                try await command.run { lines, isError in
+                    await log.append(lines, isError: isError)
+                }
+            }
+            defer { task.cancel() }
+            try await waitFor { log.entries.contains { !$0.isError && $0.message.contains("large") } }
+            task.cancel()
+            do { _ = try await task.value; XCTFail("The push was not cancelled") }
+            catch is CancellationError {}
+            XCTAssertEqual(try String(contentsOfFile: target + "/large", encoding: .utf8), "previous document")
+            let again = try await host.list(target)
+            XCTAssertTrue(again.contains { $0.name == "large" })
+        }
+    }
+
+    func testPaneConnectNavigateAndDisconnect() async throws {
+        let host = try await connect()
+        let root = try temporaryDirectory()
+        try write(root + "/local")
+        let pane = FileBrowserViewModel(path: root)
+        defer { pane.stop() }
+        try await waitFor { pane.isReady }
+        pane.selectAll()
+        pane.hostInput = host.name
+        pane.connect(ssh: host.ssh)
+        XCTAssertFalse(pane.isReady)
+        try await waitFor { !pane.isConnecting && !pane.isLoading }
+        XCTAssertNil(pane.connectError)
+        XCTAssertEqual(pane.remote, host)
+        XCTAssertTrue(pane.selection.isEmpty)
+        XCTAssertEqual(pane.path, ProcessInfo.processInfo.environment["PAIRSYNC_TEST_HOME"])
+        let subfolder = try XCTUnwrap(pane.items.first)
+        XCTAssertEqual(subfolder.name, "subfolder")
+        pane.open(subfolder.path)
+        try await waitFor { pane.isReady }
+        XCTAssertEqual(pane.breadcrumbs.map(\.name), ["/", "~", "subfolder"])
+        pane.goUp()
+        try await waitFor { pane.isReady }
+        XCTAssertEqual(pane.path, pane.home)
+        pane.selectAll()
+        pane.disconnect()
+        try await waitFor { pane.isReady }
+        XCTAssertNil(pane.remote)
+        XCTAssertEqual(pane.path, root)
+        XCTAssertTrue(pane.selection.isEmpty)
+        XCTAssertEqual(pane.items.map(\.name), ["local"])
     }
 
     func testListsLargeFolders() async throws {
+        let host = try await connect()
         // More than a pipe buffer of output: the old sftp lister hung forever here.
         let dir = try temporaryDirectory()
         for i in 0..<2000 { try Data().write(to: URL(fileURLWithPath: "\(dir)/file-with-a-longish-name-\(i).txt")) }
@@ -34,6 +97,7 @@ final class RemoteTests: XCTestCase {
     }
 
     func testListsAndDeletesOddNames() async throws {
+        let host = try await connect()
         let dir = try temporaryDirectory()
         let names = [" lead", "two  spaces", "q\"uote", "it's", "a[1]", "star*", "café", "new\nline", "back\\slash", "$HOME", ".hidden"]
         for name in names { try Data("x".utf8).write(to: URL(fileURLWithPath: "\(dir)/\(name)")) }
@@ -46,45 +110,102 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(items.first { $0.name == "café" }?.path, dir + "/café")
 
         for name in ["it's", "new\nline", "$HOME", "sub dir"] {
-            try await host.remove(dir + "/" + name)
+            let item = try XCTUnwrap(items.first { $0.name == name })
+            let request = try await Deletion(item: item, on: .left, endpoint: .init(host: host, dir: dir), revision: UUID())
+            try await request.perform()
             XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/" + name), name)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: NSHomeDirectory()), "quoting kept rm away from $HOME")
     }
 
     func testWildcardNamesDoNotMatchSiblings() async throws {
+        let host = try await connect()
         let root = try temporaryDirectory()
-        let fm = FileManager.default
-        for dir in ["x[1]", "x1", "star*", "starfish"] { try fm.createDirectory(atPath: "\(root)/r/\(dir)", withIntermediateDirectories: true) }
-        try Data().write(to: URL(fileURLWithPath: root + "/r/x1/in-x1"))
-        try Data().write(to: URL(fileURLWithPath: root + "/r/starfish/fish"))
+        for dir in ["x[1]", "x1", "star*", "starfish"] { try createFolder(root + "/r/" + dir) }
+        try write(root + "/r/x1/in-x1")
+        try write(root + "/r/starfish/fish")
+        try createFolder(root + "/local")
+        try createFolder(root + "/back")
+        try write(root + "/local/new")
 
         let listed = try await host.list(root + "/r/x[1]")
-        XCTAssertEqual(listed.map(\.name), [], "listed x1 instead")
+        XCTAssertEqual(listed.map(\.name), [])
+        let push = try SyncPlan(from: .init(dir: root + "/local"), to: .init(host: host, dir: root + "/r/x[1]"),
+                                mode: .force, scope: .folder)
+        try await apply(push.preview())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/r/x[1]/new"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/r/x1/in-x1"))
 
-        let manager = await SyncManager()
-        func sync(_ args: [String]) async -> Bool {
-            await withCheckedContinuation { done in
-                Task { @MainActor in manager.run(args, title: "test") { done.resume(returning: $0) } }
+        let pull = try SyncPlan(from: .init(host: host, dir: root + "/r"), to: .init(dir: root + "/back"),
+                                mode: .slurp, scope: .selection(["star*"]))
+        try await apply(pull.preview())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root + "/back"), ["star*"])
+    }
+
+    func testLiteralRemoteFolderPathsWithBothRsyncServers() async throws {
+        var host = try await connect()
+        let root = try temporaryDirectory()
+        try createFolder(root + "/src")
+        try write(root + "/src/new", "contents")
+        for binary in [host.rsync, .system] {
+            host.rsync = binary
+            let paths = ["x[1]", "star*", "what?", "back\\slash", "apostrophe's  dir", "$data", "café",
+                         "line\nbreak", " ends\\", "tab\tname", "a'b\\[*]?"]
+            for name in paths {
+                let base = root + "/test-\(UUID())"
+                let dir = base + "/" + name
+                try createFolder(dir)
+                try createFolder(base + "/x1")
+                try createFolder(base + "/starfish")
+                try createFolder(base + "/whats")
+                try createFolder(base + "/linebreak")
+                try write(base + "/x1/keep")
+                try write(base + "/starfish/keep")
+                try write(base + "/whats/keep")
+                try write(base + "/linebreak/keep")
+                let source = SyncEndpoint(dir: root + "/src")
+                let peer = SyncEndpoint(host: host, dir: dir)
+                let listed = try await host.list(dir)
+                XCTAssertTrue(listed.isEmpty, name)
+                let push = try SyncPlan(from: source, to: peer, mode: .force, scope: .folder)
+                try await apply(push.preview())
+                XCTAssertEqual(try String(contentsOfFile: dir + "/new", encoding: .utf8), "contents")
+                for sibling in ["x1", "starfish", "whats", "linebreak"] {
+                    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base + "/" + sibling), ["keep"])
+                }
             }
         }
-        try fm.createDirectory(atPath: root + "/local", withIntermediateDirectories: true)
-        try Data().write(to: URL(fileURLWithPath: root + "/local/new"))
-        let push = try rsyncArguments(mode: .force, from: SyncEndpoint(dir: root + "/local"), items: [],
-                                      to: SyncEndpoint(host: host, dir: root + "/r/x[1]"))
-        let pushed = await sync(push)
-        XCTAssertTrue(pushed)
-        XCTAssertTrue(fm.fileExists(atPath: root + "/r/x[1]/new"))
-        XCTAssertTrue(fm.fileExists(atPath: root + "/r/x1/in-x1"), "Force deleted from a sibling")
+    }
 
-        let pull = try rsyncArguments(mode: .slurp, from: SyncEndpoint(host: host, dir: root + "/r"),
-                                      items: [root + "/r/star*"], to: SyncEndpoint(dir: root + "/back"))
-        let pulled = await sync(pull)
-        XCTAssertTrue(pulled)
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root + "/back"), ["star*"])
+    func testRemoteDeleteRejectsInPlaceEditsAndFolderSwaps() async throws {
+        let host = try await connect()
+        let root = try temporaryDirectory()
+        let dir = root + "/remote"
+        let path = dir + "/file"
+        try createFolder(dir)
+        try write(path, "old")
+        let endpoint = SyncEndpoint(host: host, dir: dir)
+        for swap in [false, true] {
+            let listing = try await host.list(dir)
+            let item = try XCTUnwrap(listing.first)
+            let request = try await Deletion(item: item, on: .right, endpoint: endpoint, revision: UUID())
+            if swap {
+                try FileManager.default.moveItem(atPath: dir, toPath: root + "/previous")
+                try createFolder(dir)
+                try FileManager.default.linkItem(atPath: root + "/previous/file", toPath: path)
+            } else {
+                try write(path, "new")
+            }
+            do {
+                try await request.perform()
+                XCTFail("Changed item was deleted")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("changed"), error.localizedDescription) }
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "new")
+        }
     }
 
     func testMissingFolderReportsTheReason() async throws {
+        let host = try await connect()
         do {
             _ = try await host.list("/nonexistent-\(UUID())")
             XCTFail("expected an error")
@@ -93,8 +214,30 @@ final class RemoteTests: XCTestCase {
         }
     }
 
-    func testUnknownHostFailsWithSSHMessage() async {
-        var bad = RemoteHost("nosuchhost.invalid")!
+    func testRemoteFolderSwapAfterVerificationCannotRedirectRsync() async throws {
+        let host = try await connect()
+        let root = try temporaryDirectory()
+        let source = SyncEndpoint(dir: root + "/source")
+        let remote = SyncEndpoint(host: host, dir: root + "/receiver")
+        try createFolder(source.dir)
+        try createFolder(remote.dir)
+        try write(source.dir + "/file", "new")
+        try write(remote.dir + "/old")
+        let plan = try SyncPlan(from: source, to: remote, mode: .force, scope: .folder)
+        let command = try await plan.preview().verifiedCommand()
+        try FileManager.default.moveItem(atPath: remote.dir, toPath: root + "/original")
+        try createFolder(remote.dir)
+        try write(remote.dir + "/important", "keep")
+        let result = try await command.run()
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("Remote folder changed"), result.err)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remote.dir), ["important"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root + "/original"), ["old"])
+    }
+
+    func testUnknownHostFailsWithSSHMessage() async throws {
+        let host = try await connect()
+        var bad = try XCTUnwrap(RemoteHost("nosuchhost.invalid", ssh: host.ssh))
         do {
             _ = try await bad.connect()
             XCTFail("expected an error")
@@ -103,32 +246,66 @@ final class RemoteTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testSyncsBothWaysOverSSH() async throws {
+    func testLoopbackAliasCannotMirrorParentOrCopyIntoItself() async throws {
+        let host = try await connect()
         let root = try temporaryDirectory()
-        let fm = FileManager.default
-        try fm.createDirectory(atPath: root + "/local/sub dir", withIntermediateDirectories: true)
-        try fm.createDirectory(atPath: root + "/remote/stale", withIntermediateDirectories: true)
-        try Data("hi".utf8).write(to: URL(fileURLWithPath: root + "/local/sub dir/café's.txt"))
-
-        let manager = SyncManager()
-        func sync(_ args: [String]) async -> Bool {
-            var ok = false
-            manager.run(args, title: "test") { ok = $0 }
-            while manager.isSyncing { try? await Task.sleep(for: .milliseconds(20)) }
-            return ok
+        try createFolder(root + "/child")
+        let child = SyncEndpoint(dir: root + "/child")
+        let parent = SyncEndpoint(host: host, dir: root)
+        for mode in SyncMode.allCases {
+            await assertBlocked(try SyncPlan(from: child, to: parent, mode: mode, scope: .folder))
+            await assertBlocked(try SyncPlan(from: parent, to: child, mode: mode, scope: .folder))
         }
-        let push = try rsyncArguments(mode: .force, from: SyncEndpoint(dir: root + "/local"), items: [],
-                                      to: SyncEndpoint(host: host, dir: root + "/remote"))
-        let pushed = await sync(push)
-        XCTAssertTrue(pushed, manager.logs.map(\.message).joined(separator: "\n"))
-        XCTAssertTrue(fm.fileExists(atPath: root + "/remote/sub dir/café's.txt"))
-        XCTAssertFalse(fm.fileExists(atPath: root + "/remote/stale"))
+    }
 
-        let pull = try rsyncArguments(mode: .slurp, from: SyncEndpoint(host: host, dir: root + "/remote"),
-                                      items: [root + "/remote/sub dir"], to: SyncEndpoint(dir: root + "/back"))
-        let pulled = await sync(pull)
-        XCTAssertTrue(pulled, manager.logs.map(\.message).joined(separator: "\n"))
-        XCTAssertTrue(fm.fileExists(atPath: root + "/back/sub dir/café's.txt"))
+    func testSyncsBothWaysOverSSH() async throws {
+        let host = try await connect()
+        let root = try temporaryDirectory()
+        try createFolder(root + "/local/sub dir")
+        try createFolder(root + "/remote/stale")
+        try createFolder(root + "/back")
+        try write(root + "/local/sub dir/café's.txt", "hi")
+
+        let remote = SyncEndpoint(host: host, dir: root + "/remote")
+        let push = try SyncPlan(from: .init(dir: root + "/local"), to: remote, mode: .force, scope: .folder)
+        let preview = try await push.preview()
+        XCTAssertEqual(preview.deletions, 1)
+        try await apply(preview)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/remote/sub dir/café's.txt"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/remote/stale"))
+
+        let pull = try SyncPlan(from: remote, to: .init(dir: root + "/back"), mode: .slurp, scope: .selection(["sub dir"]))
+        try await apply(pull.preview())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/back/sub dir/café's.txt"))
+    }
+
+    func testSelectedForceScopesAndReplacementsWithBothServers() async throws {
+        var host = try await connect()
+        for binary in [host.rsync, .system] {
+            host.rsync = binary
+            for push in [true, false] {
+                let root = try temporaryDirectory()
+                try createFolder(root + "/src/dir")
+                try createFolder(root + "/dst/dir")
+                try createFolder(root + "/dst/conflict")
+                let names = ["#x", ";x", "dir", "conflict", " leading", "line\nbreak", "-x", "file*"]
+                for name in names where name != "dir" { try write(root + "/src/" + name, name) }
+                try write(root + "/src/file-sibling")
+                try write(root + "/src/dir/new")
+                try write(root + "/dst/dir/.hidden")
+                try write(root + "/dst/other")
+                try write(root + "/dst/conflict/old")
+                let source = SyncEndpoint(host: push ? nil : host, dir: root + "/src")
+                let destination = SyncEndpoint(host: push ? host : nil, dir: root + "/dst")
+                let plan = try SyncPlan(from: source, to: destination, mode: .force, scope: .selection(names))
+                let preview = try await plan.preview()
+                XCTAssertEqual(preview.replacements, 1)
+                XCTAssertEqual(preview.deletions, 2)
+                try await apply(preview)
+                XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: destination.dir)), Set(names + ["other"]))
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.dir + "/dir"), ["new"])
+                XCTAssertEqual(try String(contentsOfFile: destination.dir + "/conflict", encoding: .utf8), "conflict")
+            }
+        }
     }
 }

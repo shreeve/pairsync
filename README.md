@@ -1,233 +1,94 @@
 # PairSync
 
-A beautiful dual-pane file synchronization app for macOS, built with SwiftUI.
+PairSync is a two-pane macOS app for copying files in one direction at a time. Browse two local folders or connect one pane to another Mac over SSH. Every sync starts with a preview, including transfers started from the keyboard.
 
-![PairSync Screenshot](pairsync.jpg)
+![PairSync showing a source folder and a destination folder](pairsync.jpg)
 
-**No Xcode required** — just `swift build` and run!
+## Choose what to copy
 
-## Features
+1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder.
+2. Choose **→** or **←**. Check the **Source** and **Destination** labels. Only selections on the source side determine what gets copied.
+3. Click items to select them. **All** selects visible entries. With no selection, the scope is the entire folder's contents, including hidden files. Selecting a folder copies that folder and everything inside it, including hidden files.
+4. Choose **Slurp** or **Force**. Review the hosts, paths, selection and proposed changes. Cancel to leave both folders untouched, or confirm to start the transfer.
 
-- **Dual-Pane Browser**: View source and destination side-by-side
-- **Remote SSH Browsing**: Connect either pane to a remote server over SSH, using your own keys and `~/.ssh/config`
-- **Selective Sync**: Select specific files/folders or sync entire directories
-- **Safety First**: Confirms before syncing an entire directory (with a dry-run **Preview**), and refuses syncs that would copy a folder into itself or let Force delete its own source
-- **Two Sync Modes**:
-  - **Force**: `rsync -haz --info=name,del --delete --force` (mirror, deletes extras)
-  - **Slurp**: `rsync -haz --info=name` (copy only, preserves destination)
-- **Bidirectional**: Sync left → right or right → left
-- **Hidden Files**: Show or hide them with ⇧⌘. (they are synced either way)
-- **Light/Dark/System Theme**: Toggle with the sun/moon button, persists across sessions
-- **Live Log**: Real-time rsync output, including the exact command, with auto-refresh on completion
-- **Context Menu**: Right-click to open, select, or delete (local items go to the Trash)
-- **Custom App Icon**: Beautiful sync icon matching the app design
+| Mode | What happens at the destination |
+| --- | --- |
+| **Slurp** | Adds or updates matching paths. Keeps unrelated entries. |
+| **Force** | Mirrors the chosen scope. Deletes extra entries in mirrored folders, including hidden ones. A selection leaves unrelated top-level siblings alone. |
 
-## Requirements
+**Both modes can overwrite files and replace objects of a different type.** A selected file can replace a folder with the same name. Sync operations bypass the Trash. PairSync saves affected destination items before making changes. Keep a separate backup of anything irreplaceable.
 
-- macOS 27 or later, on Apple Silicon
-- Xcode or the Command Line Tools for macOS 27 (for building from source)
-- rsync 3.x (Homebrew or MacPorts). The rsync built into macOS can't run PairSync's commands.
-- SSH key authentication configured (for remote connections)
+## Undo a sync
 
-## Setup
+Choose **Sync → Undo Last Sync…** or click **Undo Last Sync…** in the status bar. Review the original destination and the proposed restore, then click **Undo Sync**. PairSync restores displaced files and removes the additions from that sync. It leaves unrelated paths alone. The review also works after restarting the app or navigating elsewhere. If the original destination was remote, connect either pane to the same SSH name first.
 
-### Install rsync (Required)
+Before a sync or undo, PairSync saves the previous versions in a dated folder under `~/Library/Application Support/PairSync/Recovery/`. **The copies live on this Mac**, including copies from remote destinations. Allow space for the affected files and time to transfer and verify them. A failed backup stops the sync. Use a narrower selection if the sync would include the recovery folder itself.
 
-PairSync needs rsync 3, which Homebrew provides. The rsync that ships with macOS (openrsync) lacks options PairSync uses:
+Only the most recent successfully verified sync has automatic undo. PairSync checks for later edits, recreated files, changed access permissions and moved folders. It stops if it cannot verify that restoration is safe. Cancelled and partial transfers can leave some changes in place.
 
-```bash
-brew install rsync
-```
+For an older sync, a partial transfer or a conflict, choose **Sync → Show Recovery Files**. Open the dated folder and inspect `Before`. Copy the versions you need to a separate folder for comparison. `Recovery.json` lists the original destination and affected paths. Files added by the sync have no previous version. Dated copies remain until you remove them in Finder. Removing the latest copy prevents automatic undo.
 
-Verify it's installed:
+The recovery feature covers syncs. A separate context-menu **Delete Permanently** on an SSH host still deletes the item immediately after confirmation.
 
-```bash
-rsync --version
-# Should show: rsync  version 3.x.x
-```
+## Review the preview
 
-### SSH Key Setup (For Remote Connections)
+- The list puts **Delete** and **Replace** first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
+- Click the selection count to review the source names. Search and category filters only change the view. Confirming applies the entire preview.
+- By default, rsync compares regular files by size and modification time. Enable **Settings → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
+- PairSync checks the folders and repeats the preview after saving the recovery files. A changed plan or changed affected entries require a new review. It rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
+- A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.
 
-If you plan to sync with remote servers, set up passwordless SSH:
+PairSync uses rsync archive mode for both transfers and recovery. It copies selected symlinks as links, even when double-clicking them opens a folder. Affected file contents are checked by checksum before automatic undo becomes available. Neither operation captures every macOS ACL, extended attribute, resource fork or hard-link relationship.
 
-```bash
-# Generate a key if you don't have one
-ssh-keygen -t ed25519
+## Install and run
 
-# Copy your key to the remote server
-ssh-copy-id user@hostname
+Requires **Apple Silicon, macOS 27 or later and local rsync 3**. Install rsync with Homebrew (`brew install rsync`) or MacPorts (`sudo port install rsync`). PairSync checks `/opt/homebrew/bin/rsync` and `/opt/local/bin/rsync`. Apple's system rsync can act as a remote peer.
 
-# Test the connection (should not prompt for password)
-ssh user@hostname "echo Connected!"
-```
+For this branch, build from the repository root with Swift 6 and the macOS 27 SDK installed.
 
-Connecting once from Terminal also records the server's host key; PairSync never prompts, so an unknown host key fails with "Host key verification failed".
-
-Any `Host` alias from `~/.ssh/config` works in the SSH field, which is the easiest way to use a non-standard port, a specific key, or a jump host. Remote hosts are Macs too: PairSync looks for rsync 3 at `/opt/homebrew/bin` or `/opt/local/bin` there, and otherwise uses whatever `rsync` is on the remote PATH.
-
-## Install
-
-### Via Homebrew (Recommended)
-
-```bash
-brew tap shreeve/tap
-brew install --cask pairsync
-```
-
-### Download DMG
-
-Download from [GitHub Releases](https://github.com/shreeve/pairsync/releases)
-
-## Build from Source
-
-### Quick Start (Debug Build)
-
-```bash
-swift build && .build/debug/PairSync
-```
-
-### Standalone App Bundle
-
-Build a proper `.app` that runs independently (arm64, signed ad hoc or with `$CODESIGN_IDENTITY`):
-
-```bash
+```sh
 ./Scripts/build-app.sh
 open dist/PairSync.app
 ```
 
-Or create a DMG for distribution:
+Use `swift run PairSync` for development. See [LAUNCH.md](LAUNCH.md) for disk images, signing and release checks. Previously published builds may differ from this branch. See [GitHub Releases](https://github.com/shreeve/pairsync/releases) or the `shreeve/tap` Homebrew cask.
 
-```bash
-./Scripts/build-app.sh --dmg
+## Use SSH
+
+In Terminal, verify that you trust the host key and can log in without an interactive prompt. Test the same SSH name you plan to enter in PairSync.
+
+```sh
+ssh -o BatchMode=yes user@host true
 ```
 
-See [LAUNCH.md](LAUNCH.md) for details on how standalone app bundles work.
+Click **SSH**, enter `user@host` or a `~/.ssh/config` alias, then press Return. Use an alias for a custom port or jump host. PairSync uses your keys and SSH configuration. It has no password prompt. **Disconnect** restores the previous local folder.
 
-### Tests
+The remote needs rsync and a POSIX shell with `stat` and `xargs -0`. PairSync looks for Homebrew or MacPorts rsync 3 first, then uses rsync on the remote PATH. Direct remote-to-remote copies are unsupported.
 
-```bash
-swift test                    # unit and local rsync tests
-./Scripts/test-remote.sh      # also the SSH tests, against a throwaway sshd on 127.0.0.1
+Right-click an item to open, select or remove it. **Move to Trash** applies to individual local items. **Delete Permanently** on an SSH connection removes the remote item and its contents. Each requires confirmation.
+
+## Shortcuts
+
+| Action | Left → right | Right → left |
+| --- | --- | --- |
+| Preview Force | ⇧⌘F | ⌥⌘F |
+| Preview Slurp | ⇧⌘S | ⌥⌘S |
+
+| Selection | Left pane | Right pane |
+| --- | --- | --- |
+| Select all visible items | ⇧⌘A | ⌥⌘A |
+| Deselect all | ⇧⌘N | ⌥⌘N |
+
+Use **⇧⌘.** to toggle hidden files, **⌘,** for Settings and **Esc** to dismiss a preview or cancel an active transfer. With a row focused, Space toggles selection and Return opens a folder.
+
+## Test
+
+```sh
+swift test                     # Local tests, skips SSH fixtures
+./Scripts/test-remote.sh        # All tests on this Mac, including private loopback SSH
+./Scripts/test-remote.sh -c release -Xswiftc -warnings-as-errors
 ```
 
-`test-remote.sh` runs a private `sshd` as you, with its own keys, on a random localhost port; it needs neither Remote Login nor changes to `~/.ssh`.
+The loopback script uses private temporary keys and a random port on 127.0.0.1. It needs no changes to Remote Login or your SSH configuration. See [HANDOFF.md](HANDOFF.md) for the architecture, a second-Mac smoke test and checks for changes to sync behavior.
 
-## Usage
-
-### Local Browsing
-
-1. Both panes start at your home directory
-2. Double-click folders (or links to folders) to navigate
-3. Use breadcrumbs or navigation buttons to move around
-4. Click the folder+ icon to open a directory picker
-5. Press ⇧⌘. (View → Show Hidden Files) to show dot files and hidden folders like `~/Library`
-
-### Remote SSH Browsing
-
-1. Click the **SSH** button in any pane's header
-2. Enter `user@hostname` (e.g., `deploy@server.com`) or an `~/.ssh/config` alias
-3. Press **Return** or click **Connect**
-4. Browse the remote filesystem just like local files!
-
-The pane will show a **green border** when connected remotely. If the connection fails, ssh's own error appears under the field. Disconnecting returns the pane to the local folder it showed before.
-
-### Selecting Files
-
-- **Click** a file/folder to select (checkmark appears)
-- **Click again** to deselect
-- Use **All / None** links in breadcrumb bar
-- Use header icons: ✓ (select all) and ○ (select none)
-- Keyboard shortcuts for each pane (see below)
-
-### Syncing
-
-1. **Select files** (optional) — click to select, click again to deselect
-2. **Choose direction** by clicking the arrow toggle (→ or ←)
-3. Click **Force** or **Slurp** to sync
-
-**Selective Sync:**
-- Files selected → syncs only those items (folder itself, not just contents)
-- No files selected → confirmation dialog, then syncs the entire directory's contents. **Preview** runs rsync with `--dry-run` so the log shows what would be copied or deleted.
-
-Keyboard shortcuts use the same path, so they get the same confirmation. PairSync refuses a sync whose destination is the source folder or inside it, and a Force into a folder that contains the source (its `--delete` would remove the source). rsync exit 23/24 (some files couldn't be transferred) is reported as a warning; the rest was synced.
-
-### Right-Click Context Menu
-
-Right-click any file or folder for:
-- **Open** — Navigate into folder
-- **Select/Deselect** — Toggle selection
-- **Move to Trash / Delete** — Local items go to the Trash; remote items are deleted permanently (`rm -rf`), after confirmation
-
-### Keyboard Shortcuts
-
-| Keys | Action |
-|------|--------|
-| **Sync** | |
-| ⇧⌘F | Force Sync → |
-| ⇧⌘S | Slurp Sync → |
-| ⌥⌘F | ← Force Sync |
-| ⌥⌘S | ← Slurp Sync |
-| **Selection** | |
-| ⇧⌘A | Select All - Left Pane |
-| ⌥⌘A | Select All - Right Pane |
-| ⇧⌘N | Deselect All - Left Pane |
-| ⌥⌘N | Deselect All - Right Pane |
-| **View** | |
-| ⇧⌘. | Show Hidden Files |
-| **Connection** | |
-| ↩ | Connect (in SSH field) |
-
-## Sync Combinations
-
-| Left Pane | Right Pane | Use Case |
-|-----------|------------|----------|
-| Local | Local | Backup between drives |
-| Local | Remote | Deploy to server |
-| Remote | Local | Download from server |
-
-rsync can't copy directly between two remote hosts, so PairSync asks you to switch one pane to a local folder.
-
-## Project Structure
-
-```
-pairsync/
-├── Package.swift
-├── README.md
-├── CHANGELOG.md
-├── HANDOFF.md                  # Current state, what's unverified, open decisions
-├── LAUNCH.md
-├── Resources/
-│   ├── AppIcon.icns                # App icon
-│   └── icon.svg                    # Icon artwork
-├── Scripts/
-│   ├── build-app.sh                # Creates standalone .app bundle (and DMG)
-│   ├── create-icon.swift           # Generates AppIcon.icns from SF Symbols
-│   └── test-remote.sh              # Runs tests including SSH, against a throwaway sshd
-├── Sources/
-│   ├── PairSyncApp.swift           # App entry point & menu commands
-│   ├── ContentView.swift           # Main layout
-│   ├── FileBrowserPane.swift       # File list + SSH connection bar
-│   ├── FileBrowserViewModel.swift  # A pane's location, listing, selection, connect/delete
-│   ├── Files.swift                 # FileItem and local listing
-│   ├── Remote.swift                # Running ssh/rsync, shared SSH options, remote listing
-│   ├── Sync.swift                  # rsync arguments and safety checks, SyncManager
-│   ├── SyncControls.swift          # Sync buttons, direction, confirmation
-│   ├── LogPanel.swift              # rsync output viewer
-│   ├── SettingsSheet.swift         # Settings modal
-│   └── Theme.swift                 # Colors and light/dark/system appearance
-└── Tests/                          # XCTest: parsing, rsync arguments, syncs, SSH
-```
-
-## How It Works
-
-- **Local panes** list folders with `FileManager`. **Remote panes** list with `rsync --list-only` over ssh, so dates are exact and odd file names round-trip.
-- Every ssh and rsync connection uses `BatchMode` (never prompts), a 10 s connect timeout, and one shared connection per host (`ControlMaster`, sockets in `/tmp/pairsync-<uid>`), so browsing costs one round trip per folder rather than a new SSH handshake.
-- `rsyncArguments()` in `Sync.swift` builds every sync command and holds the safety checks; the log shows the exact command.
-
-## Version
-
-See [CHANGELOG.md](CHANGELOG.md). The version number lives in `Scripts/build-app.sh` and is shown in Settings.
-
-## License
-
-MIT
+[Changelog](CHANGELOG.md) · MIT license

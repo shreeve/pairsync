@@ -1,0 +1,182 @@
+import SwiftUI
+import XCTest
+@testable import PairSync
+
+/// Exercise the actual SwiftUI bindings and native controls without opening a
+/// window on the user's desktop or sending events to another application.
+@MainActor
+final class ViewTests: XCTestCase {
+    private func fixtures() async throws -> Workspace {
+        let root = try temporaryDirectory()
+        try createFolder(root + "/source")
+        try createFolder(root + "/target/report")
+        try write(root + "/source/report", "new contents")
+        try write(root + "/source/notes")
+        try write(root + "/target/report/old")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PairSyncViews.\(UUID())"))
+        let ws = Workspace(leftPath: root + "/source", rightPath: root + "/target", defaults: defaults,
+                           recovery: RecoveryStore(root: URL(fileURLWithPath: root + "/recovery")))
+        try await waitFor { ws.canPreview }
+        return ws
+    }
+
+    private func withView<Content: View>(_ content: Content, size: NSSize,
+                                         check: (NSView) async throws -> Void) async throws {
+        _ = NSApplication.shared
+        let frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        let view = NSHostingView(rootView: content.frame(width: size.width, height: size.height))
+        window.contentView = view
+        view.frame = frame
+        view.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try await check(view)
+    }
+
+    func testDirectionPickerAndConnectionEditor() async throws {
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        try await withView(ContentView().environment(ws), size: NSSize(width: 920, height: 520)) { view in
+            let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
+            XCTAssertEqual(picker.segmentCount, 2)
+            XCTAssertEqual(picker.selectedSegment, 1)
+            for i in [0, 0, 1] {
+                picker.selectedSegment = i
+                XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+                XCTAssertEqual(ws.direction, i == 0 ? .rightToLeft : .leftToRight)
+            }
+            ws.right.beginConnection()
+            try await waitFor { view.firstControl(NSTextField.self) != nil }
+            XCTAssertFalse(ws.canPreview)
+            ws.right.cancelConnect()
+            try await waitFor { view.firstControl(NSTextField.self) == nil }
+            XCTAssertTrue(ws.canPreview)
+        }
+    }
+
+    func testReviewCountsAndFilterLeaveApprovedScopeIntact() async throws {
+        try requireTools()
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        ws.left.selectAll()
+        ws.preview(.force)
+        try await waitFor { !ws.isWorking }
+        let review = try XCTUnwrap(ws.review, ws.error ?? "")
+        let content = PreviewSheet(review: review).environment(ws)
+        try await withView(content, size: NSSize(width: 730, height: 570)) { view in
+            let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
+            let table = try XCTUnwrap(view.firstControl(NSTableView.self))
+            XCTAssertNotNil(view.firstControl(NSTextField.self))
+            XCTAssertEqual(table.numberOfRows, 3)
+            XCTAssertEqual((0..<picker.segmentCount).compactMap(picker.label(forSegment:)),
+                           ["All 3", "Delete 1", "Replace 1", "Add 1"])
+            picker.selectedSegment = 1
+            XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+            try await waitFor { table.numberOfRows == 1 }
+            XCTAssertEqual(ws.review?.preview, review.preview)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: ws.right.path + "/report/old"))
+        }
+        ws.dismissReview()
+    }
+
+    func testEmptyReviewHasNoChangesToApply() async throws {
+        try requireTools()
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        let item = try XCTUnwrap(ws.left.items.first { $0.name == "notes" })
+        try FileManager.default.copyItem(atPath: item.path, toPath: ws.right.path + "/notes")
+        ws.left.toggle(item)
+        ws.preview(.slurp)
+        try await waitFor { !ws.isWorking }
+        let review = try XCTUnwrap(ws.review, ws.error ?? "")
+        XCTAssertTrue(review.preview.changes.isEmpty)
+        try await withView(PreviewSheet(review: review).environment(ws), size: NSSize(width: 730, height: 570)) { view in
+            XCTAssertNil(view.firstControl(NSTableView.self))
+            XCTAssertNil(view.firstControl(NSSegmentedControl.self))
+            ws.apply(review)
+            XCTAssertFalse(ws.isWorking)
+            XCTAssertEqual(ws.review?.id, review.id)
+        }
+        ws.dismissReview()
+    }
+
+    func testUndoSheetShowsOnlyTheRestoreAndWaitsForConfirmation() async throws {
+        try requireTools()
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        ws.left.selectAll()
+        ws.preview(.force)
+        try await waitFor { !ws.isWorking }
+        ws.apply(try XCTUnwrap(ws.review))
+        try await waitFor { !ws.isWorking && ws.right.isReady }
+        XCTAssertTrue(ws.hasUndo)
+        ws.undoLastSync()
+        try await waitFor { !ws.isWorking }
+        let review = try XCTUnwrap(ws.review, ws.error ?? "")
+        XCTAssertNotNil(review.undo)
+        XCTAssertEqual(review.preview.plan.title, "Undo Last Sync")
+        let visible = PreviewSheet(review: review).environment(ws)
+        try await withView(visible, size: NSSize(width: 730, height: 570)) { view in
+            let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
+            let table = try XCTUnwrap(view.firstControl(NSTableView.self))
+            let labels = (0..<picker.segmentCount).compactMap(picker.label(forSegment:))
+            XCTAssertEqual(table.numberOfRows, review.preview.changes.count)
+            for label in ["Delete 1", "Replace 1", "Add 1"] { XCTAssertTrue(labels.contains(label)) }
+            XCTAssertEqual(try String(contentsOfFile: ws.right.path + "/report", encoding: .utf8), "new contents")
+        }
+        ws.apply(review)
+        try await waitFor { !ws.isWorking && ws.right.isReady }
+        XCTAssertNil(ws.error)
+        XCTAssertEqual(ws.right.items.map(\.name), ["report"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ws.right.path + "/report/old"))
+        XCTAssertFalse(ws.hasUndo)
+    }
+
+    func testAppearancePickerUsesTheSelectedPreferenceDomain() async throws {
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        let key = "PairSyncSettings.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let settings = SettingsSheet().environment(ws).defaultAppStorage(defaults)
+        try await withView(settings, size: NSSize(width: 490, height: 580)) { view in
+            let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
+            XCTAssertEqual(picker.segmentCount, AppTheme.allCases.count)
+            for (i, theme) in AppTheme.allCases.enumerated().reversed() {
+                picker.selectedSegment = i
+                XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+                try await waitFor { defaults.string(forKey: "appTheme") == theme.rawValue }
+            }
+        }
+    }
+
+    func testStreamingLogDisplaysNewLinesAndClears() async throws {
+        let log = TransferLog()
+        try await withView(LogPanel(log: log), size: NSSize(width: 920, height: 190)) { view in
+            let scroll = try XCTUnwrap(view.firstControl(NSScrollView.self))
+            let document = try XCTUnwrap(scroll.documentView)
+            log.append((1...120).map { "Update  file-\($0)" }, isError: false)
+            log.append("A transfer warning", isError: true)
+            try await waitFor { document.frame.height > scroll.bounds.height }
+            // The last line is followed by eight points of vertical padding.
+            try await waitFor { scroll.documentVisibleRect.maxY >= document.bounds.maxY - 9 }
+            log.clear()
+            try await waitFor { document.frame.height <= scroll.bounds.height }
+        }
+    }
+}
+
+private extension NSView {
+    func firstControl<T: NSView>(_ type: T.Type) -> T? {
+        if let match = self as? T { return match }
+        for view in subviews {
+            if let match = view.firstControl(type) { return match }
+        }
+        return nil
+    }
+}

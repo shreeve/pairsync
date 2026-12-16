@@ -1,168 +1,140 @@
 #!/bin/bash
-#
-# build-app.sh - Build PairSync.app bundle for distribution
-#
-# Usage:
-#   ./Scripts/build-app.sh          # Build release app
-#   ./Scripts/build-app.sh --dmg    # Build release app + create DMG
-#
-# Builds for Apple Silicon (arm64) only. Signs ad hoc, or with $CODESIGN_IDENTITY if set.
-#
-
+# Build and verify a local app by default. Only --notarize submits software to Apple.
 set -euo pipefail
 
-case "${1:-}" in
-    ""|--dmg) ;;
-    *) echo "Usage: $0 [--dmg]" >&2; exit 2 ;;
-esac
+usage() {
+    echo "Usage: $0 [--dmg [--notarize]]" >&2
+    exit 2
+}
 
-# Configuration
-APP_NAME="PairSync"
-BUNDLE_ID="com.pairsync.app"
-VERSION="0.6.1"
-BUILD_NUMBER="1"
-MIN_MACOS="27.0"
+make_dmg=false
+notarize=false
+for option in "$@"; do
+    case "$option" in
+        --dmg) make_dmg=true ;;
+        --notarize) notarize=true ;;
+        *) usage ;;
+    esac
+done
 
-# Directories
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-OUTPUT_DIR="$PROJECT_DIR/dist"
-APP_BUNDLE="$OUTPUT_DIR/$APP_NAME.app"
+identity="${CODESIGN_IDENTITY:--}"
+if $notarize; then
+    $make_dmg || usage
+    if [[ "$identity" == - || -z "${NOTARY_PROFILE:-}" ]]; then
+        echo "Set CODESIGN_IDENTITY and NOTARY_PROFILE for notarization." >&2
+        exit 2
+    fi
+fi
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+notarize_archive() {
+    local archive="$1" receipt="$stage/notary.plist" submission verdict
+    echo "Submitting $(basename "$archive") to Apple and waiting for review"
+    xcrun notarytool submit "$archive" --keychain-profile "$NOTARY_PROFILE" \
+        --wait --output-format plist > "$receipt"
+    submission=$(plutil -extract id raw "$receipt")
+    verdict=$(plutil -extract status raw "$receipt")
+    echo "Notarization $submission — $verdict"
+    if [[ "$verdict" != Accepted ]]; then
+        xcrun notarytool log "$submission" --keychain-profile "$NOTARY_PROFILE" >&2
+        exit 1
+    fi
+}
 
-echo -e "${BLUE}🔨 Building $APP_NAME v$VERSION${NC}"
-echo ""
-
-# Step 1: Build release binary
-echo -e "${BLUE}[1/4] Compiling Swift code (release)...${NC}"
-cd "$PROJECT_DIR"
+cd "$(dirname "$0")/.."
+plutil -lint Resources/Info.plist
+version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
+echo "Building PairSync $version for Apple Silicon"
 swift build -c release --arch arm64
-BUILD_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
+bin=$(swift build -c release --arch arm64 --show-bin-path)
+[[ "$(lipo -archs "$bin/PairSync")" == arm64 ]] || { echo "Expected an arm64 executable." >&2; exit 1; }
 
-if [ ! -f "$BUILD_DIR/$APP_NAME" ]; then
-    echo -e "${RED}❌ Build failed: Binary not found${NC}"
-    exit 1
-fi
+# Don't replace a working bundle if a build, signature or image fails validation.
+mkdir -p dist
+stage=$(mktemp -d "$PWD/dist/.build.XXXXXXXX")
+app="$stage/PairSync.app"
+published=false
+mounted=false
+cleanup() {
+    if $mounted; then diskutil eject "$stage/mount"; fi
+    if ! $published && [[ -e "$stage/previous.app" ]]; then
+        # Keep the staging directory if restoration itself fails.
+        if [[ -e dist/PairSync.app ]]; then mv dist/PairSync.app "$stage/rejected.app"; fi
+        mv "$stage/previous.app" dist/PairSync.app
+    fi
+    rm -r "$stage"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/PairSync" "$app/Contents/MacOS/"
+cp Resources/Info.plist "$app/Contents/"
+cp Resources/AppIcon.icns "$app/Contents/Resources/"
 
-echo -e "${GREEN}✓ Binary compiled successfully${NC}"
-
-# Step 2: Create app bundle structure
-echo -e "${BLUE}[2/4] Creating app bundle...${NC}"
-rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS"
-mkdir -p "$APP_BUNDLE/Contents/Resources"
-
-# Copy binary
-cp "$BUILD_DIR/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/"
-
-echo -e "${GREEN}✓ App structure created${NC}"
-
-# Step 3: Create Info.plist
-echo -e "${BLUE}[3/4] Generating Info.plist...${NC}"
-cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>$APP_NAME</string>
-    <key>CFBundleIdentifier</key>
-    <string>$BUNDLE_ID</string>
-    <key>CFBundleName</key>
-    <string>$APP_NAME</string>
-    <key>CFBundleDisplayName</key>
-    <string>$APP_NAME</string>
-    <key>CFBundleVersion</key>
-    <string>$BUILD_NUMBER</string>
-    <key>CFBundleShortVersionString</key>
-    <string>$VERSION</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>$MIN_MACOS</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSSupportsAutomaticTermination</key>
-    <false/>
-    <key>NSSupportsSuddenTermination</key>
-    <false/>
-    <key>LSApplicationCategoryType</key>
-    <string>public.app-category.utilities</string>
-    <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
-    <key>NSPrincipalClass</key>
-    <string>NSApplication</string>
-</dict>
-</plist>
-EOF
-
-echo -e "${GREEN}✓ Info.plist created${NC}"
-
-# Step 4: Copy icon if it exists
-echo -e "${BLUE}[4/4] Adding resources...${NC}"
-if [ -f "$PROJECT_DIR/Resources/AppIcon.icns" ]; then
-    cp "$PROJECT_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/"
-    echo -e "${GREEN}✓ App icon added${NC}"
+if [[ "$identity" == - ]]; then
+    codesign --force --sign - "$app"
 else
-    echo -e "${BLUE}  ⚠ No icon found at Resources/AppIcon.icns (using default)${NC}"
+    codesign --force --options runtime --timestamp --sign "$identity" "$app"
+fi
+codesign --verify --deep --strict --verbose "$app"
+
+if $notarize; then
+    # The copy installed from the image must carry its own offline ticket.
+    # Apple may already have a ticket for this exact signed executable.
+    if xcrun stapler staple "$app" > "$stage/app-staple.log" 2>&1; then
+        echo "Attached the existing app ticket"
+    else
+        archive="$stage/PairSync-$version.zip"
+        ditto -c -k --keepParent "$app" "$archive"
+        notarize_archive "$archive"
+        xcrun stapler staple "$app"
+    fi
+    xcrun stapler validate "$app"
+    codesign --verify --deep --strict "$app"
+    syspolicy_check distribution "$app"
 fi
 
-# Sign the whole bundle so Info.plist and resources are sealed with the binary
-codesign --force --sign "${CODESIGN_IDENTITY:--}" "$APP_BUNDLE"
-echo -e "${GREEN}✓ Signed (${CODESIGN_IDENTITY:-ad hoc})${NC}"
-
-echo ""
-echo -e "${GREEN}✅ $APP_NAME.app created successfully!${NC}"
-echo -e "   Location: $APP_BUNDLE"
-
-# Get file size
-APP_SIZE=$(du -sh "$APP_BUNDLE" | cut -f1)
-echo -e "   Size: $APP_SIZE"
-
-# Optional: Create DMG
-if [ "${1:-}" == "--dmg" ]; then
-    echo ""
-    echo -e "${BLUE}📦 Creating DMG...${NC}"
-
-    DMG_NAME="$APP_NAME-$VERSION.dmg"
-    DMG_PATH="$OUTPUT_DIR/$DMG_NAME"
-
-    # Remove old DMG
-    rm -f "$DMG_PATH"
-
-    # Create temporary directory for DMG contents
-    DMG_TEMP="$OUTPUT_DIR/dmg-temp"
-    rm -rf "$DMG_TEMP"
-    mkdir -p "$DMG_TEMP"
-
-    # Copy app to temp directory
-    cp -R "$APP_BUNDLE" "$DMG_TEMP/"
-
-    # Create symbolic link to Applications
-    ln -s /Applications "$DMG_TEMP/Applications"
-
-    # Create DMG
-    hdiutil create -volname "$APP_NAME" \
-        -srcfolder "$DMG_TEMP" \
-        -ov -format UDZO \
-        "$DMG_PATH"
-
-    # Cleanup
-    rm -rf "$DMG_TEMP"
-
-    DMG_SIZE=$(du -sh "$DMG_PATH" | cut -f1)
-    echo -e "${GREEN}✅ DMG created: $DMG_PATH ($DMG_SIZE)${NC}"
+if $make_dmg; then
+    dmg="$stage/PairSync-$version.dmg"
+    mkdir "$stage/image"
+    ditto "$app" "$stage/image/PairSync.app"
+    ln -s /Applications "$stage/image/Applications"
+    diskutil image create from --volumeName PairSync --format UDZO "$stage/image" "$dmg"
+    if [[ "$identity" != - ]]; then
+        codesign --timestamp --sign "$identity" "$dmg"
+        codesign --verify --strict "$dmg"
+    fi
+    if $notarize; then
+        notarize_archive "$dmg"
+        xcrun stapler staple "$dmg"
+        xcrun stapler validate "$dmg"
+        codesign --verify --strict "$dmg"
+        spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+    fi
+    hdiutil verify "$dmg"
+    mkdir "$stage/mount"
+    diskutil image attach --readOnly --nobrowse --mountPoint "$stage/mount" "$dmg"
+    mounted=true
+    codesign --verify --deep --strict --verbose "$stage/mount/PairSync.app"
+    if $notarize; then
+        xcrun stapler validate "$stage/mount/PairSync.app"
+        syspolicy_check distribution "$stage/mount/PairSync.app"
+    fi
+    cmp "$app/Contents/MacOS/PairSync" "$stage/mount/PairSync.app/Contents/MacOS/PairSync"
+    [[ "$(readlink "$stage/mount/Applications")" == /Applications ]] || {
+        echo "The image is missing its Applications link." >&2
+        exit 1
+    }
+    diskutil eject "$stage/mount"
+    mounted=false
 fi
 
-echo ""
-echo -e "${BLUE}📋 Next steps:${NC}"
-echo "   • Test: open \"$APP_BUNDLE\""
-echo "   • Install: cp -R \"$APP_BUNDLE\" /Applications/"
-if [ "${1:-}" != "--dmg" ]; then
-    echo "   • Create DMG: $0 --dmg"
+if [[ -e dist/PairSync.app ]]; then mv dist/PairSync.app "$stage/previous.app"; fi
+mv "$app" dist/
+if $make_dmg; then mv "$dmg" dist/; fi
+published=true
+if $make_dmg; then
+    (cd dist && shasum -a 256 "PairSync-$version.dmg") > "$stage/checksum"
+    mv "$stage/checksum" "dist/PairSync-$version.dmg.sha256"
+    cat "dist/PairSync-$version.dmg.sha256"
 fi
+echo "Verified dist/PairSync.app ($version)"

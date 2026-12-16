@@ -1,88 +1,63 @@
-# Making a Swift Package Manager SwiftUI App Launch as a Standalone macOS App
+# Building and distributing PairSync
 
-## The Problem
+## Local build
 
-When you build a SwiftUI app with `swift build` and run the binary directly (`.build/debug/AppName`), it runs as a child process of the terminal/IDE that launched it. It doesn't get its own Dock icon and terminates when the parent process dies.
+Use an Apple Silicon Mac with Swift 6 and the macOS 27 SDK. From the repository root, run the following commands.
 
-## The Solution
-
-Create a proper **`.app` bundle** with an `Info.plist` file. The critical key is `NSPrincipalClass` set to `NSApplication`.
-
-## Required Structure
-
-```
-dist/AppName.app/
-└── Contents/
-    ├── Info.plist          ← Required: app metadata
-    ├── MacOS/
-    │   └── AppName         ← The compiled binary
-    └── Resources/
-        └── AppIcon.icns    ← Optional: app icon
+```sh
+./Scripts/test-remote.sh -c release -Xswiftc -warnings-as-errors
+env -u CODESIGN_IDENTITY ./Scripts/build-app.sh --dmg
+open dist/PairSync.app
 ```
 
-## Minimum Info.plist
+Omit `--dmg` for an app-only build. With no identity set, the script signs the complete app ad hoc for local use. It checks the arm64 executable, validates the property list and signature, and verifies the image checksum. It also mounts the DMG read-only, checks the enclosed app's signature, compares its executable with the built copy and verifies the Applications link. It ejects the image before placing the outputs under `dist/` and writing the SHA-256 checksum to a companion `.dmg.sha256` file.
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>AppName</string>
-    <key>CFBundleIdentifier</key>
-    <string>com.example.appname</string>
-    <key>CFBundleName</key>
-    <string>AppName</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>27.0</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSPrincipalClass</key>
-    <string>NSApplication</string>
-</dict>
-</plist>
+The DMG contains `PairSync.app` and a link to `/Applications`. Local rsync 3 must be installed separately. The app uses your existing SSH configuration.
+
+## Prepare a release
+
+1. Set `CFBundleShortVersionString` and increment `CFBundleVersion` in [Resources/Info.plist](Resources/Info.plist). The bundle, Settings and image name share this version. Keep the minimum system version in sync with [Package.swift](Package.swift).
+2. Preserve the bundle identifier when upgrading existing users. Changing it requires a plan for migrating preferences.
+3. Update the [changelog](CHANGELOG.md) and run the checks in [HANDOFF.md](HANDOFF.md). When the artwork changes, regenerate the icon with `swift Scripts/create-icon.swift`. The normal build uses the checked-in icon.
+4. For distribution outside the Mac App Store, use an available Developer ID Application identity and a configured Keychain profile for `notarytool`. Never put credentials in the repository.
+
+```sh
+CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE="your-keychain-profile" \
+./Scripts/build-app.sh --dmg --notarize
 ```
 
-## Build Steps
+Setting a signing identity enables hardened runtime and a secure timestamp. **Only `--notarize` submits software to Apple.** PairSync verifies two distributable artifacts, the standalone app and the DMG. It attaches the app’s existing Apple ticket when available. Otherwise it submits a ZIP of the signed app, waits for acceptance and staples the app before creating the image. It then signs, submits and staples the DMG. The script prints a submission ID and checks for `Accepted` for each upload.
 
-```bash
-# 1. Build release binary
-swift build -c release
+The release check validates the ticket and runs `syspolicy_check distribution` on both the standalone bundle and the actual app on the read-only image. This catches a missing app ticket even if Gatekeeper accepts the DMG. The image is never rebuilt after submission. See [Apple’s packaging guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution).
 
-# 2. Create bundle structure
-mkdir -p dist/AppName.app/Contents/MacOS
-mkdir -p dist/AppName.app/Contents/Resources
+## Set up another build Mac
 
-# 3. Copy binary
-cp "$(swift build -c release --show-bin-path)/AppName" dist/AppName.app/Contents/MacOS/
+The Developer ID Application identity signs the code. A Keychain profile for `notarytool` authenticates submissions to Apple. Check both from an interactive session on the build Mac.
 
-# 4. Create Info.plist (see above)
-cat > dist/AppName.app/Contents/Info.plist << 'EOF'
-... (plist content) ...
-EOF
+1. Run `security find-identity -v -p codesigning`. If the identity is missing, use [Keychain Access on the original Mac](https://support.apple.com/guide/keychain-access/import-and-export-keychain-items-kyca35961/mac). Export the Developer ID Application identity with its private key as a password-protected `.p12`. Transfer it securely, import it into the new login Keychain, and verify the identity again.
+2. Run `xcrun notarytool history --keychain-profile "your-keychain-profile"`. If needed, [create a separate app-specific password](https://support.apple.com/en-us/102654) and run `xcrun notarytool store-credentials "your-keychain-profile" --team-id TEAMID --apple-id "you@example.com"`. Enter the password only at the hidden prompt. The profile name is chosen locally. Test the history command again.
+3. Keep encrypted identity backups in secure storage and remove temporary transfer copies after verification. A noninteractive SSH session can have different Keychain access from the logged-in desktop.
 
-# 5. Sign the bundle (ad hoc) so Info.plist and resources are sealed with the binary
-codesign --force --sign - dist/AppName.app
+## Check the artifact
 
-# 6. Launch
-open dist/AppName.app
+```sh
+version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
+dmg="dist/PairSync-$version.dmg"
+codesign --verify --deep --strict --verbose dist/PairSync.app
+hdiutil verify "$dmg"
+shasum -a 256 "$dmg"
+(cd dist && shasum -a 256 -c "PairSync-$version.dmg.sha256")
 ```
 
-## Key Points
+For a notarized release, check [Apple’s notarization log](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) for issues. Use the submission ID printed by the script.
 
-1. **`NSPrincipalClass: NSApplication`** — This is the magic key that tells macOS this is a real GUI app
-2. **`CFBundleExecutable`** — Must match the binary filename exactly
-3. **`CFBundlePackageType: APPL`** — Identifies this as an application bundle
-4. **Binary location** — Must be at `Contents/MacOS/AppName`
+```sh
+xcrun notarytool log SUBMISSION_ID --keychain-profile "your-keychain-profile"
+xcrun stapler validate "$dmg"
+xcrun stapler validate dist/PairSync.app
+spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+syspolicy_check distribution dist/PairSync.app
+```
 
-## Result
-
-The app will:
-- Appear in the Dock with its own icon
-- Run independently of the terminal/IDE
-- Persist after the launching process terminates
-- Be installable by dragging to `/Applications`
+Transfer the final image to a Mac with no previous PairSync installation. Check its SHA-256 and ticket, open it with Gatekeeper enabled and copy the app to Applications. Eject the image and verify the installed signature, version and executable. Launch the installed app and try a preview, a small transfer and Undo Last Sync with disposable files. Distribute the verified image and its final checksum together. The build script does not publish releases or update the Homebrew cask.

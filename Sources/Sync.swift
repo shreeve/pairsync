@@ -1,238 +1,307 @@
 import AppKit
+import Observation
 
-// MARK: - SyncMode
-
-enum SyncMode: String, CaseIterable {
-    case force = "Force"
-    case slurp = "Slurp"
-
-    var description: String {
-        switch self {
-        case .force: return "Mirror source → destination (deletes extra files)"
-        case .slurp: return "Copy new/changed files (preserves destination)"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .force: return "arrow.triangle.2.circlepath"
-        case .slurp: return "square.and.arrow.down"
-        }
-    }
-
-    var rsyncFlags: [String] {
-        switch self {
-        case .force: return ["-haz", "--info=name,del", "--delete", "--force"]
-        case .slurp: return ["-haz", "--info=name"]
-        }
-    }
-
-    var command: String { (["rsync"] + rsyncFlags).joined(separator: " ") }
-}
-
-enum SyncDirection {
-    case leftToRight, rightToLeft
-
-    var arrow: String { self == .leftToRight ? "→" : "←" }
-}
-
-// MARK: - rsync arguments
-
-/// A folder on this Mac (`host == nil`) or on a remote host.
-struct SyncEndpoint {
-    var host: RemoteHost?
-    var dir: String
-
-    /// `path` as rsync names it: `host:path` when remote.
-    func rsyncPath(_ path: String) -> String { host.map { $0.rsyncPath(path) } ?? path }
-}
-
-/// rsync arguments that copy `items` (paths inside `source.dir`) into `destination.dir`,
-/// or the whole folder's contents when `items` is empty. Throws a user-facing error for
-/// requests rsync can't do and for local folders that overlap harmfully: copying a folder
-/// into itself, or Force into a parent, whose --delete would remove the source.
-func rsyncArguments(mode: SyncMode, from source: SyncEndpoint, items: [String],
-                    to destination: SyncEndpoint, dryRun: Bool = false) throws -> [String] {
-    if source.host != nil && destination.host != nil {
-        throw UserError("rsync can't copy between two remote hosts. Switch one pane to a local folder.")
-    }
-    if source.host == nil && destination.host == nil {
-        let src = resolved(source.dir), dest = resolved(destination.dir)
-        if items.isEmpty {
-            if isWithin(dest, src) {
-                throw UserError("The destination is the source folder or inside it, so syncing would copy the folder into itself.")
-            }
-            if mode == .force && isWithin(src, dest) {
-                throw UserError("The source folder is inside the destination, so Force would delete it along with everything else not in the source.")
-            }
-        } else if src == dest {
-            throw UserError("The source and destination are the same folder.")
-        } else if let item = items.first(where: { isWithin(dest, resolved($0)) }) {
-            throw UserError("Can't copy \"\((item as NSString).lastPathComponent)\" into itself.")
-        } else if mode == .force,
-                  let item = items.first(where: { isWithin(src, withSlash(dest) + ($0 as NSString).lastPathComponent) }) {
-            // e.g. /code/app/app into /code: its copy would land on /code/app, and --delete would empty it.
-            throw UserError("Forcing \"\((item as NSString).lastPathComponent)\" here would replace the folder it comes from and delete its contents.")
-        }
-    }
-
-    var arguments = mode.rsyncFlags
-    if dryRun { arguments.append("--dry-run") }
-    if let host = source.host ?? destination.host {
-        arguments += ["-e", SSH.rsh]
-        if let rsync = host.rsyncPath { arguments.append("--rsync-path=\(rsync)") }
-    }
-    // A trailing slash copies a folder's contents; none copies the item itself.
-    let sources = items.isEmpty ? [withSlash(source.dir)] : items
-    return arguments + sources.map(source.rsyncPath) + [destination.rsyncPath(withSlash(destination.dir))]
-}
-
-/// rsync 3.x from Homebrew or MacPorts. macOS's own /usr/bin/rsync is openrsync, which
-/// lacks --info, so it is only a last resort.
-let rsyncTool = ["/opt/homebrew/bin/rsync", "/opt/local/bin/rsync"]
-    .first(where: FileManager.default.isExecutableFile) ?? "/usr/bin/rsync"
-
-private func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
-private func withSlash(_ path: String) -> String { path.hasSuffix("/") ? path : path + "/" }
-private func isWithin(_ path: String, _ dir: String) -> Bool {
-    path == dir || path.hasPrefix(withSlash(dir))
-}
-
-// MARK: - SyncManager
-
-struct SyncLog: Identifiable {
+struct LogEntry: Identifiable {
     let id = UUID()
-    let time: String
+    let time: Date
     let message: String
     let isError: Bool
 }
 
-/// Runs one rsync at a time and keeps its log.
-@MainActor
-final class SyncManager: ObservableObject {
-    @Published private(set) var isSyncing = false
-    @Published private(set) var progress = ""
-    @Published private(set) var logs: [SyncLog] = []
-    @Published var showingLog = false
+/// The live log is bounded independently of the complete, reviewable preview.
+@MainActor @Observable
+final class TransferLog {
+    private static let limit = 10_000
+    private(set) var entries: [LogEntry] = []
+    private(set) var omitted = 0
+    var isVisible = false
 
-    private var process: Process?
-    private var cancelled = false
+    func append(_ message: String, isError: Bool = false) {
+        append([message], isError: isError)
+    }
 
-    init() {
-        // Don't leave rsync running unattended after quitting.
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                               object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.process?.terminate() }
+    func append(_ lines: [String], isError: Bool) {
+        let time = Date()
+        entries.append(contentsOf: lines.map { LogEntry(time: time, message: $0, isError: isError) })
+        if entries.count > Self.limit {
+            let excess = max(entries.count - Self.limit, Self.limit / 10)
+            entries.removeFirst(excess)
+            omitted += excess
         }
     }
 
-    /// Keeps a huge transfer from growing the log (and every redraw) without bound.
-    private static let maxLogLines = 10_000
+    func clear() {
+        entries.removeAll()
+        omitted = 0
+    }
+}
 
-    private static let clock: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
+enum Activity: String {
+    case idle = "Ready"
+    case previewing = "Preparing preview…"
+    case saving = "Saving recovery files…"
+    case verifying = "Checking for changes…"
+    case transferring = "Syncing…"
+    case restoring = "Restoring files…"
+    case finishing = "Checking recovery record…"
+    case stopping = "Stopping…"
+    case inspecting = "Checking item…"
+    case deleting = "Removing item…"
 
-    /// Runs rsync, streaming its output into the log. `onFinish` gets whether it succeeded;
-    /// it runs even after a failure, which may still have changed the destination.
-    func run(_ arguments: [String], title: String, onFinish: @escaping (Bool) -> Void) {
-        guard !isSyncing else { return }
-        showingLog = true
-        log("───")
-        log(title)
-        log("$ " + ([rsyncTool] + arguments).map(shellWord).joined(separator: " "))
-        if rsyncTool == "/usr/bin/rsync" {
-            log("rsync 3 not found; these options need it: brew install rsync", isError: true)
+    var canCancel: Bool { [.previewing, .saving, .verifying, .transferring, .restoring, .finishing].contains(self) }
+}
+
+struct Review: Identifiable {
+    let id = UUID()
+    let preview: SyncPreview
+    let undo: RecoveryPoint?
+    let leftRevision: UUID
+    let rightRevision: UUID
+}
+
+enum Side: String { case left = "Left", right = "Right" }
+
+/// Single-window command routing. Buttons and keyboard shortcuts call the same
+/// methods. A running operation owns the workspace through the last pipe read.
+@MainActor @Observable
+final class Workspace {
+    let left: FileBrowserViewModel
+    let right: FileBrowserViewModel
+    let log = TransferLog()
+    let recovery: RecoveryStore
+    private(set) var hasUndo: Bool
+    private(set) var activity = Activity.idle
+    private(set) var review: Review?
+    private(set) var deletion: Deletion?
+    private(set) var progress = ""
+    private(set) var status = "Ready"
+    private(set) var direction = SyncDirection.leftToRight
+    var error: String?
+    var showingSettings = false
+
+    var showHidden: Bool {
+        didSet {
+            defaults.set(showHidden, forKey: "showHidden")
+            left.setShowHidden(showHidden)
+            right.setShowHidden(showHidden)
         }
+    }
+    var checksum: Bool {
+        didSet { defaults.set(checksum, forKey: "checksum") }
+    }
 
-        _ = childProcessSetup
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: rsyncTool)
-        process.arguments = arguments
-        let out = Pipe(), err = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = out
-        process.standardError = err
-        let exit = process.exitStatus()
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var job: Task<Void, Never>?
+    @ObservationIgnored private var transferStarted = false
+
+    init(leftPath: String = NSHomeDirectory(), rightPath: String = NSHomeDirectory(),
+         defaults: UserDefaults = .standard, recovery: RecoveryStore = RecoveryStore()) {
+        self.recovery = recovery
+        hasUndo = recovery.hasLatest
+        self.defaults = defaults
+        let showHidden = defaults.bool(forKey: "showHidden")
+        self.showHidden = showHidden
+        checksum = defaults.bool(forKey: "checksum")
+        left = FileBrowserViewModel(path: leftPath, showHidden: showHidden)
+        right = FileBrowserViewModel(path: rightPath, showHidden: showHidden)
+    }
+
+    var isWorking: Bool { activity != .idle }
+    var locked: Bool { isWorking || review != nil || deletion != nil || showingSettings || error != nil }
+    var canPreview: Bool { !locked && left.isReady && right.isReady }
+    var source: FileBrowserViewModel { direction == .leftToRight ? left : right }
+    var destination: FileBrowserViewModel { direction == .leftToRight ? right : left }
+
+    func browser(_ side: Side) -> FileBrowserViewModel { side == .left ? left : right }
+
+    func chooseDirection(_ value: SyncDirection) {
+        guard !locked else { return }
+        direction = value
+    }
+
+    func preview(_ mode: SyncMode, direction requested: SyncDirection? = nil) {
+        guard canPreview else { return }
+        if let requested { direction = requested }
         do {
-            try process.run()
+            let plan = try SyncPlan(from: source.endpoint, to: destination.endpoint, mode: mode,
+                                    scope: source.scope(), direction: direction, checksum: checksum)
+            let leftID = left.revision, rightID = right.revision
+            launch(.previewing) {
+                self.log.append("Preview • \(plan.title)")
+                self.log.append("\(plan.source.label.displayPath) → \(plan.destination.label.displayPath)")
+                let preview = try await self.recovery.preview(plan)
+                try Task.checkCancellation()
+                try self.requireCurrent(leftID, rightID)
+                self.review = Review(preview: preview, undo: nil, leftRevision: leftID, rightRevision: rightID)
+                self.status = "Preview complete • No changes made"
+                let summary = FileChange.Kind.allCases.compactMap { kind in
+                    preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
+                }
+                self.log.append(([self.status] + summary).joined(separator: " • "))
+            }
         } catch {
-            log("Couldn't start rsync: \(error.localizedDescription)", isError: true)
-            return
+            self.error = error.localizedDescription
         }
-        self.process = process
-        isSyncing = true
-        cancelled = false
-        progress = title
+    }
 
-        Task {
-            async let stdout: Void = stream(out, isError: false)
-            async let stderr: Void = stream(err, isError: true)
-            _ = await (stdout, stderr)
-            finish(status: await exit.value, onFinish: onFinish)
+    func undoLastSync() {
+        guard !locked, hasUndo else { return }
+        let leftID = left.revision, rightID = right.revision
+        let connections = [left.remote, right.remote].compactMap { $0 }
+        launch(.previewing) {
+            defer { self.hasUndo = self.recovery.hasLatest }
+            let (point, preview) = try await self.recovery.undoPreview(using: connections)
+            try Task.checkCancellation()
+            try self.requireCurrent(leftID, rightID, undo: true)
+            self.review = Review(preview: preview, undo: point, leftRevision: leftID, rightRevision: rightID)
+            self.status = "Undo preview • No changes made"
+            self.log.append("Undo preview • \(preview.plan.destination.label.displayPath)")
+        }
+    }
+
+    func showRecoveryFiles() {
+        do {
+            guard NSWorkspace.shared.open(try recovery.openFolder()) else {
+                throw UserError("Couldn't open the recovery folder in Finder.")
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func dismissReview() { review = nil }
+
+    func apply(_ approved: Review) {
+        guard !isWorking, review?.id == approved.id, !approved.preview.changes.isEmpty else { return }
+        review = nil
+        let preview = approved.preview, target = preview.plan.destination
+        let undo = approved.undo
+        launch(.saving) {
+            defer { self.hasUndo = self.recovery.hasLatest }
+            try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
+            self.log.append("Saving affected destination items on this Mac…")
+            let transfer = try await self.recovery.prepare(preview, undoing: undo)
+            self.log.append("Recovery files • \(self.recovery.directory(transfer.saved).path.displayPath)")
+            try Task.checkCancellation()
+            self.activity = .verifying
+            let command = try await transfer.verifiedCommand()
+            try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
+            try Task.checkCancellation()
+            self.activity = undo == nil ? .transferring : .restoring
+            self.log.isVisible = true
+            self.log.append(preview.plan.title)
+            self.log.append("$ " + command.display)
+            if command.input != nil { self.log.append("Selected paths supplied on standard input.") }
+
+            // Even a cancelled or partial transfer may have changed the destination.
+            defer {
+                for pane in [self.left, self.right] where pane.endpoint == target { pane.refresh() }
+            }
+            let replacements = Set(preview.changes.filter { $0.kind == .replace }.map(\.path))
+            self.transferStarted = true
+            let result = try await command.run { lines, isError in
+                let messages = isError ? lines : lines.map { line in
+                    guard let change = try? FileChange(line[...]) else { return line }
+                    let kind = change.kind == .add && replacements.contains(change.path) ? .replace : change.kind
+                    return "\(kind.rawValue)  \(change.path.displayPath)"
+                }
+                await self.receive(messages, isError: isError)
+            }
+            switch result.status {
+            case 0:
+                self.activity = .finishing
+                do {
+                    try await transfer.finish()
+                    self.status = undo == nil ? "Sync completed" : "Last sync undone"
+                    self.log.append("✓ \(self.status)")
+                } catch {
+                    self.status = undo == nil ? "Sync completed • Manual recovery only" : "Check restored files"
+                    self.log.append("⚠ \(self.status) • \(error.localizedDescription)", isError: true)
+                    self.log.append("Choose Sync → Show Recovery Files to inspect the saved items.")
+                }
+            case 23, 24:
+                self.status = undo == nil ? "Partial sync • Some items weren't transferred" : "Partial undo • Check restored files"
+                self.log.append("Choose Sync → Show Recovery Files to inspect the saved items.")
+                self.log.append("⚠ \(self.status) (exit \(result.status))", isError: true)
+            default:
+                throw UserError("rsync stopped with exit status \(result.status). See the log for details.")
+            }
+        }
+    }
+
+    private func requireCurrent(_ leftID: UUID, _ rightID: UUID, undo: Bool = false) throws {
+        guard undo || (left.isReady && right.isReady), left.revision == leftID, right.revision == rightID else {
+            throw UserError("A folder or selection changed. Review a new preview before syncing.")
+        }
+    }
+
+    private func receive(_ lines: [String], isError: Bool) {
+        log.append(lines, isError: isError)
+        if !isError, let last = lines.last { progress = last }
+    }
+
+    func requestDeletion(_ item: FileItem, on side: Side) {
+        let pane = browser(side)
+        guard !locked, pane.isReady, pane.visibleItems.contains(item) else { return }
+        let revision = pane.revision, endpoint = pane.endpoint
+        launch(.inspecting) {
+            let request = try await Deletion(item: item, on: side, endpoint: endpoint, revision: revision)
+            guard pane.revision == revision else { throw UserError("The folder changed. Select the item again.") }
+            self.deletion = request
+        }
+    }
+
+    func dismissDeletion() { deletion = nil }
+
+    func remove(_ request: Deletion) {
+        guard !isWorking, deletion?.id == request.id else { return }
+        deletion = nil
+        let pane = browser(request.side)
+        launch(.deleting) {
+            guard pane.isReady, pane.revision == request.revision, pane.endpoint == request.endpoint else {
+                throw UserError("The folder changed. Select the item again.")
+            }
+            defer { pane.refresh() }
+            try await request.perform()
+            self.status = request.endpoint.host == nil ? "Moved to Trash" : "Deleted from remote host"
+        }
+    }
+
+    private func launch(_ activity: Activity, operation: @escaping @MainActor () async throws -> Void) {
+        self.activity = activity
+        progress = ""
+        transferStarted = false
+        job = Task {
+            defer {
+                self.activity = .idle
+                job = nil
+            }
+            do {
+                try await operation()
+            } catch is CancellationError {
+                if activity == .previewing { status = "Preview cancelled" }
+                else if transferStarted { status = "Sync cancelled • Check for partial changes" }
+                else { status = "Cancelled before transfer • Destination unchanged" }
+                log.append(status, isError: true)
+                if transferStarted {
+                    log.append("Check the destination and choose Sync → Show Recovery Files if needed.", isError: true)
+                }
+            } catch {
+                status = activity == .saving && !transferStarted ? "Sync stopped before transfer" : "Operation failed"
+                self.error = error.localizedDescription
+                log.append("✗ \(error.localizedDescription)", isError: true)
+                if transferStarted { log.append("Check the destination and inspect Sync → Show Recovery Files.") }
+            }
         }
     }
 
     func cancel() {
-        guard let process, process.isRunning else { return }
-        cancelled = true
-        process.terminate()
+        guard activity.canCancel else { return }
+        activity = .stopping
+        job?.cancel()
     }
 
-    func clearLogs() { logs.removeAll() }
-
-    func log(_ message: String, isError: Bool = false) {
-        logs.append(SyncLog(time: Self.clock.string(from: Date()), message: message, isError: isError))
-        if logs.count > Self.maxLogLines { logs.removeFirst(Self.maxLogLines / 10) }
+    func stop() {
+        job?.cancel()
+        left.stop()
+        right.stop()
     }
-
-    /// Logs `pipe` until EOF. A background thread reads it (FileHandle.bytes stalls once a
-    /// pipe fills) and delivers complete lines in batches, split before decoding so a
-    /// multi-byte character is never cut in half.
-    private func stream(_ pipe: Pipe, isError: Bool) async {
-        let batches = AsyncStream<[String]> { batches in
-            DispatchQueue.global().async {
-                let handle = pipe.fileHandleForReading
-                var pending = Data()
-                while case let chunk = handle.availableData, !chunk.isEmpty {
-                    pending.append(chunk)
-                    guard let end = pending.lastIndex(of: UInt8(ascii: "\n")) else { continue }
-                    batches.yield(String(decoding: pending[..<end], as: UTF8.self).components(separatedBy: "\n"))
-                    pending.removeSubrange(...end)
-                }
-                if !pending.isEmpty { batches.yield([String(decoding: pending, as: UTF8.self)]) }
-                batches.finish()
-            }
-        }
-        for await lines in batches {
-            for line in lines where !line.isEmpty { log(line, isError: isError) }
-            if !isError, let last = lines.last(where: { !$0.isEmpty }) { progress = last }
-        }
-    }
-
-    private func finish(status: Int32, onFinish: (Bool) -> Void) {
-        process = nil
-        isSyncing = false
-        if cancelled {
-            log("✗ Sync cancelled", isError: true)
-            progress = "Sync cancelled"
-        } else if status == 0 {
-            log("✓ Sync completed successfully")
-            progress = "Sync completed"
-        } else if status == 23 || status == 24 {
-            log("⚠ Sync finished, but some files were not transferred (exit: \(status)); see above", isError: true)
-            progress = "Sync finished with errors"
-        } else {
-            log("✗ Sync failed (exit: \(status))", isError: true)
-            progress = "Sync failed"
-        }
-        onFinish(status == 0 && !cancelled)
-    }
-}
-
-/// Quotes `s` for a shell only when needed, so logged commands can be pasted into Terminal.
-private func shellWord(_ s: String) -> String {
-    s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_./:=@,+%".contains($0)) } ? s : shellQuote(s)
 }

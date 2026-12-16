@@ -3,99 +3,82 @@
 import AppKit
 import Foundation
 
-// Writes Resources/AppIcon.icns next to this script's folder, from any working directory
-let resourcesDir = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .appendingPathComponent("Resources")
-let iconsetDir = resourcesDir.appendingPathComponent("AppIcon.iconset")
+struct IconError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
 
-try? FileManager.default.createDirectory(at: iconsetDir, withIntermediateDirectories: true)
+/// Allocate the exact pixel count requested, independent of the current screen.
+@MainActor
+func renderIcon(pixels: Int) throws -> Data {
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+                                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+          let context = NSGraphicsContext(bitmapImageRep: bitmap),
+          let gradient = NSGradient(colors: [
+              NSColor(red: 0.18, green: 0.22, blue: 0.28, alpha: 1),
+              NSColor(red: 0.10, green: 0.13, blue: 0.17, alpha: 1)
+          ]) else { throw IconError("Can't prepare the \(pixels)-pixel artwork.") }
 
-// Required sizes
-let sizes: [(Int, String)] = [
-    (16, "icon_16x16.png"),
-    (32, "icon_16x16@2x.png"),
-    (32, "icon_32x32.png"),
-    (64, "icon_32x32@2x.png"),
-    (128, "icon_128x128.png"),
-    (256, "icon_128x128@2x.png"),
-    (256, "icon_256x256.png"),
-    (512, "icon_256x256@2x.png"),
-    (512, "icon_512x512.png"),
-    (1024, "icon_512x512@2x.png"),
-]
-
-/// Draws into a bitmap of exactly `size` pixels (NSImage.lockFocus would use the screen's scale).
-func createIcon(size: Int) -> NSBitmapImageRep {
-    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
-                                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = context
 
+    let size = CGFloat(pixels)
     let rect = NSRect(x: 0, y: 0, width: size, height: size)
-    let cornerRadius = CGFloat(size) * 0.22
-    let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
-
-    // Background gradient
-    let gradient = NSGradient(colors: [
-        NSColor(red: 0.18, green: 0.22, blue: 0.28, alpha: 1.0),
-        NSColor(red: 0.10, green: 0.13, blue: 0.17, alpha: 1.0)
-    ])!
+    let radius = size * 0.22
+    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
     gradient.draw(in: path, angle: -45)
 
-    // Subtle top highlight
-    let highlightRect = NSRect(x: CGFloat(size) * 0.04, y: CGFloat(size) * 0.85,
-                               width: CGFloat(size) * 0.92, height: CGFloat(size) * 0.12)
-    let highlightPath = NSBezierPath(roundedRect: highlightRect, xRadius: cornerRadius, yRadius: CGFloat(size) * 0.06)
-    NSColor(white: 1.0, alpha: 0.06).setFill()
-    highlightPath.fill()
+    let highlight = NSRect(x: size * 0.04, y: size * 0.85, width: size * 0.92, height: size * 0.12)
+    NSColor(white: 1, alpha: 0.06).setFill()
+    NSBezierPath(roundedRect: highlight, xRadius: radius, yRadius: size * 0.06).fill()
 
-    // Draw sync symbol using SF Symbol
-    let config = NSImage.SymbolConfiguration(pointSize: CGFloat(size) * 0.5, weight: .semibold)
-    if let symbolImage = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
-        .withSymbolConfiguration(config) {
+    let cyan = NSColor(red: 0.13, green: 0.83, blue: 0.93, alpha: 1)
+    let config = NSImage.SymbolConfiguration(pointSize: size * 0.5, weight: .semibold)
+        .applying(.init(paletteColors: [cyan]))
+    guard let symbol = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
+        .withSymbolConfiguration(config) else { throw IconError("Can't load the sync symbol.") }
+    let origin = NSPoint(x: (size - symbol.size.width) / 2, y: (size - symbol.size.height) / 2)
+    symbol.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
+    guard let png = bitmap.representation(using: .png, properties: [:]) else {
+        throw IconError("Can't encode the \(pixels)-pixel icon.")
+    }
+    return png
+}
 
-        // Cyan color
-        let tintedImage = symbolImage.copy() as! NSImage
-        tintedImage.lockFocus()
-        NSColor(red: 0.13, green: 0.83, blue: 0.93, alpha: 1.0).set()
-        NSRect(origin: .zero, size: tintedImage.size).fill(using: .sourceAtop)
-        tintedImage.unlockFocus()
+@MainActor
+func buildIcon() throws {
+    let fm = FileManager.default
+    let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Resources")
+    let stage = fm.temporaryDirectory.appendingPathComponent("PairSync-icon-\(UUID())")
+    let iconset = stage.appendingPathComponent("AppIcon.iconset")
+    let generated = stage.appendingPathComponent("AppIcon.icns")
+    try fm.createDirectory(at: iconset, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: stage) }
 
-        let symbolSize = tintedImage.size
-        let x = (CGFloat(size) - symbolSize.width) / 2
-        let y = (CGFloat(size) - symbolSize.height) / 2
-        tintedImage.draw(at: NSPoint(x: x, y: y), from: .zero, operation: .sourceOver, fraction: 1.0)
+    for points in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let name = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
+            try renderIcon(pixels: points * scale).write(to: iconset.appendingPathComponent(name))
+        }
     }
 
-    NSGraphicsContext.restoreGraphicsState()
-    return bitmap
+    let tool = Process()
+    tool.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+    tool.arguments = ["-c", "icns", iconset.path, "-o", generated.path]
+    try tool.run()
+    tool.waitUntilExit()
+    guard tool.terminationStatus == 0 else { throw IconError("iconutil failed with exit \(tool.terminationStatus).") }
+    let output = resources.appendingPathComponent("AppIcon.icns")
+    try Data(contentsOf: generated).write(to: output, options: .atomic)
+    print("Created \(output.path)")
 }
 
-for (size, filename) in sizes {
-    if let pngData = createIcon(size: size).representation(using: .png, properties: [:]) {
-        let outputURL = iconsetDir.appendingPathComponent(filename)
-        try? pngData.write(to: outputURL)
-        print("Created \(filename) (\(size)x\(size))")
-    }
+do {
+    try buildIcon()
+} catch {
+    FileHandle.standardError.write(Data("Icon generation failed. \(error.localizedDescription)\n".utf8))
+    exit(1)
 }
-
-print("\nCreating icns file...")
-
-// Create icns using iconutil
-let process = Process()
-process.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-process.arguments = ["-c", "icns", iconsetDir.path, "-o", resourcesDir.appendingPathComponent("AppIcon.icns").path]
-try? process.run()
-process.waitUntilExit()
-
-if process.terminationStatus == 0 {
-    print("✅ AppIcon.icns created successfully!")
-    // Clean up iconset
-    try? FileManager.default.removeItem(at: iconsetDir)
-} else {
-    print("❌ Failed to create icns file")
-}
-

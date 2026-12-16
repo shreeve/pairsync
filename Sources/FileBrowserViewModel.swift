@@ -1,40 +1,42 @@
-import AppKit
 import Foundation
+import Observation
 
-/// One pane: where it's browsing (a local folder or one on a remote host), what's there,
-/// and what's selected.
-@MainActor
-final class FileBrowserViewModel: ObservableObject {
-    /// The host this pane browses, or nil for this Mac.
-    @Published private(set) var remote: RemoteHost?
-    @Published private(set) var path = ""
-    @Published private(set) var items: [FileItem] = []
-    @Published private(set) var isLoading = false
-    /// Why `path` couldn't be listed.
-    @Published private(set) var loadError: String?
-    /// Paths of selected items.
-    @Published var selection: Set<String> = []
+/// A listing and its selection always belong to one endpoint. Each navigation
+/// invalidates outstanding actions before the first asynchronous operation.
+@MainActor @Observable
+final class FileBrowserViewModel {
+    private(set) var endpoint: SyncEndpoint
+    private(set) var items: [FileItem] = []
+    private(set) var visibleItems: [FileItem] = []
+    private(set) var selection: Set<String> = []
+    private(set) var selectionNeedsReview = false
+    private(set) var revision = UUID()
+    private(set) var isLoading = false
+    private(set) var loadError: String?
+    private(set) var isConnecting = false
+    private(set) var editingConnection = false
+    private(set) var connectError: String?
+    var hostInput = ""
 
-    @Published var hostInput = ""
-    @Published private(set) var isConnecting = false
-    @Published var connectError: String?
-    /// A failed delete, shown as an alert.
-    @Published var actionError: String?
-
+    private var showHidden: Bool
     private var remoteHome = "/"
-    private var localPath = NSHomeDirectory()
-    private var loadTask: Task<Void, Never>?
-    private var connectTask: Task<Void, Never>?
+    private var localPath: String
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var connectTask: Task<Void, Never>?
 
-    init(path: String = NSHomeDirectory()) {
-        open(path)
+    init(path: String = NSHomeDirectory(), showHidden: Bool = false) {
+        endpoint = SyncEndpoint(dir: path)
+        localPath = path
+        self.showHidden = showHidden
+        refresh()
     }
 
+    var remote: RemoteHost? { endpoint.host }
+    var path: String { endpoint.dir }
     var home: String { remote == nil ? NSHomeDirectory() : remoteHome }
-    var endpoint: SyncEndpoint { SyncEndpoint(host: remote, dir: path) }
-    var selectedItems: [FileItem] { items.filter { selection.contains($0.id) } }
+    var isReady: Bool { !isLoading && !editingConnection && loadError == nil }
+    var hiddenCount: Int { items.count - visibleItems.count }
 
-    /// Folders from "/" down to `path`, with the home folder shown as "~".
     var breadcrumbs: [(name: String, path: String)] {
         var crumbs: [(name: String, path: String)] = []
         var dir = path
@@ -46,75 +48,126 @@ final class FileBrowserViewModel: ObservableObject {
         return [("/", "/")] + crumbs.reversed()
     }
 
+    func setShowHidden(_ value: Bool) {
+        showHidden = value
+        updateVisibleItems()
+        revision = UUID()
+    }
+
+    private func updateVisibleItems() {
+        visibleItems = showHidden ? items : items.filter { !$0.isHidden }
+        if !selection.isEmpty {
+            selection.formIntersection(visibleItems.map(\.id))
+            // Losing the last selection on refresh or hiding dotfiles must not
+            // silently turn a targeted transfer into a whole-folder mirror.
+            selectionNeedsReview = selection.isEmpty
+        }
+    }
+
+    func toggle(_ item: FileItem) {
+        guard isReady, visibleItems.contains(item) else { return }
+        selection.formSymmetricDifference([item.id])
+        selectionNeedsReview = false
+        revision = UUID()
+    }
+
+    func selectAll() {
+        guard isReady, !visibleItems.isEmpty else { return }
+        selection = Set(visibleItems.map(\.id))
+        selectionNeedsReview = false
+        revision = UUID()
+    }
+
+    func deselectAll() {
+        selection = []
+        selectionNeedsReview = false
+        revision = UUID()
+    }
+
+    func scope() throws -> SyncScope {
+        guard isReady else { throw UserError("Wait for the source folder to load.") }
+        guard !selectionNeedsReview else {
+            throw UserError("Your selected items are no longer visible. Select items again or choose Use Entire Folder.")
+        }
+        guard !selection.isEmpty else { return .folder }
+        let names = visibleItems.filter { selection.contains($0.id) }.map(\.name)
+        guard names.count == selection.count else {
+            throw UserError("The selection changed. Refresh and select the items again.")
+        }
+        return .selection(names)
+    }
+
     // MARK: - Navigation
 
-    /// Lists `dir`. A newer call supersedes one still loading.
     func open(_ dir: String) {
-        if dir != path { selection = [] }
-        path = dir
-        isLoading = true
-        loadError = nil
-        let remote = remote
-        loadTask?.cancel()
-        loadTask = Task {
-            let result: Result<[FileItem], Error>
-            do {
-                let listed = if let remote { try await remote.list(dir) } else { try await listLocal(dir) }
-                result = .success(listed)
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled else { return }
-            isLoading = false
-            switch result {
-            case .success(let listed):
-                items = listed
-                selection.formIntersection(listed.map(\.id))
-            case .failure(let error):
-                items = []
-                selection = []
-                loadError = error.localizedDescription
-            }
-        }
+        guard !editingConnection else { return }
+        load(SyncEndpoint(host: remote, dir: dir))
     }
 
     func refresh() { open(path) }
     func goUp() { open((path as NSString).deletingLastPathComponent) }
     func goHome() { open(home) }
 
-    func chooseLocalFolder() {
-        guard remote == nil else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = "Select"
-        panel.directoryURL = URL(fileURLWithPath: path)
-        if panel.runModal() == .OK, let url = panel.url { open(url.path) }
+    private func load(_ next: SyncEndpoint) {
+        loadTask?.cancel()
+        revision = UUID()
+        if endpoint != next {
+            selection = []
+            selectionNeedsReview = false
+        }
+        endpoint = next
+        items = []
+        visibleItems = []
+        isLoading = true
+        loadError = nil
+        loadTask = Task { [weak self] in
+            do {
+                let listed = if let host = next.host { try await host.list(next.dir) }
+                             else { try await listLocal(next.dir) }
+                try Task.checkCancellation()
+                guard let self else { return }
+                items = listed
+                updateVisibleItems()
+                isLoading = false
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                if !selection.isEmpty { selectionNeedsReview = true }
+                selection = []
+                isLoading = false
+                loadError = error.localizedDescription
+            }
+        }
     }
 
-    // MARK: - Remote connection
+    // MARK: - Connection
 
-    func connect() {
-        guard !isConnecting else { return }
-        guard var host = RemoteHost(hostInput.trimmingCharacters(in: .whitespaces)) else {
-            connectError = "Enter user@host or an ssh config alias"
+    func beginConnection() {
+        guard remote == nil else { return }
+        editingConnection = true
+        revision = UUID()
+    }
+
+    func connect(ssh: SSH = SSH()) {
+        guard remote == nil, !isConnecting else { return }
+        beginConnection()
+        guard var host = RemoteHost(hostInput.trimmingCharacters(in: .whitespaces), ssh: ssh) else {
+            connectError = "Enter user@host or an SSH config alias."
             return
         }
         isConnecting = true
         connectError = nil
-        connectTask = Task {
+        connectTask = Task { [weak self] in
             do {
                 let home = try await host.connect()
-                guard !Task.isCancelled else { return }
+                try Task.checkCancellation()
+                guard let self else { return }
                 isConnecting = false
+                editingConnection = false
                 localPath = path
                 remoteHome = home
-                remote = host
-                selection = []
-                open(home)
+                load(SyncEndpoint(host: host, dir: home))
             } catch {
-                guard !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled else { return }
                 isConnecting = false
                 connectError = error.localizedDescription
             }
@@ -124,32 +177,17 @@ final class FileBrowserViewModel: ObservableObject {
     func cancelConnect() {
         connectTask?.cancel()
         isConnecting = false
-    }
-
-    /// Returns to the local folder this pane showed before connecting.
-    func disconnect() {
-        remote = nil
+        editingConnection = false
         connectError = nil
-        selection = []
-        open(localPath)
     }
 
-    // MARK: - Delete
+    func disconnect() {
+        cancelConnect()
+        load(SyncEndpoint(dir: localPath))
+    }
 
-    /// Local items go to the Trash. Remote items are deleted for good (`rm -rf`).
-    func delete(_ item: FileItem) {
-        let remote = remote
-        Task {
-            do {
-                if let remote {
-                    try await remote.remove(item.path)
-                } else {
-                    try FileManager.default.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: nil)
-                }
-                refresh()
-            } catch {
-                actionError = "Couldn't delete \"\(item.name)\": \(error.localizedDescription)"
-            }
-        }
+    func stop() {
+        loadTask?.cancel()
+        cancelConnect()
     }
 }

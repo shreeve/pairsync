@@ -2,62 +2,74 @@ import SwiftUI
 
 @main
 struct PairSyncApp: App {
-    @StateObject private var syncManager = SyncManager()
-    @StateObject private var theme = ThemeManager()
-    @AppStorage("showHidden") private var showHidden = false
+    @State private var workspace = Workspace()
+    @AppStorage("appTheme") private var theme: AppTheme = .system
 
     var body: some Scene {
-        // One window: menu commands act on "the" panes, and the log is app-wide.
         Window("PairSync", id: "main") {
             ContentView()
-                .environmentObject(syncManager)
-                .environmentObject(theme)
+                .environment(workspace)
+                .onChange(of: theme, initial: true) { theme.apply() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    workspace.stop()
+                }
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1400, height: 900)
-        .commands {
-            CommandGroup(before: .toolbar) {
-                Toggle("Show Hidden Files", isOn: $showHidden)
-                    .keyboardShortcut(".", modifiers: [.command, .shift])
-                Divider()
-            }
-
-            CommandMenu("Selection") {
-                command("Select All - Left Pane", .selectAll, Side.left, "a", .shift)
-                command("Select All - Right Pane", .selectAll, Side.right, "a", .option)
-                Divider()
-                // N for None: Option-Command-D is taken by macOS (Dock hiding).
-                command("Deselect All - Left Pane", .selectNone, Side.left, "n", .shift)
-                command("Deselect All - Right Pane", .selectNone, Side.right, "n", .option)
-            }
-
-            CommandMenu("Sync") {
-                command("Force Sync →", .syncRequested, SyncRequest(mode: .force, direction: .leftToRight), "f", .shift)
-                command("Slurp Sync →", .syncRequested, SyncRequest(mode: .slurp, direction: .leftToRight), "s", .shift)
-                Divider()
-                command("← Force Sync", .syncRequested, SyncRequest(mode: .force, direction: .rightToLeft), "f", .option)
-                command("← Slurp Sync", .syncRequested, SyncRequest(mode: .slurp, direction: .rightToLeft), "s", .option)
-            }
-        }
-    }
-
-    private func command(_ title: String, _ name: Notification.Name, _ object: Any,
-                         _ key: KeyEquivalent, _ modifier: EventModifiers) -> some View {
-        Button(title) { NotificationCenter.default.post(name: name, object: object) }
-            .keyboardShortcut(key, modifiers: [.command, modifier])
+        .defaultSize(width: 1200, height: 780)
+        .windowToolbarStyle(.unifiedCompact)
+        .commands { PairSyncCommands(workspace: workspace) }
     }
 }
 
-enum Side { case left, right }
+struct PairSyncCommands: Commands {
+    @Bindable var workspace: Workspace
 
-struct SyncRequest {
-    let mode: SyncMode
-    let direction: SyncDirection
-}
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { workspace.showingSettings = true }
+                .keyboardShortcut(",")
+                .disabled(workspace.locked)
+        }
+        CommandGroup(before: .toolbar) {
+            Toggle("Show Hidden Files", isOn: $workspace.showHidden)
+                .keyboardShortcut(".", modifiers: [.command, .shift])
+                .disabled(workspace.locked)
+            Divider()
+        }
+        CommandMenu("Selection") {
+            selection(.left, all: true)
+            selection(.right, all: true)
+            Divider()
+            selection(.left, all: false)
+            selection(.right, all: false)
+        }
+        CommandMenu("Sync") {
+            sync(.force, .leftToRight)
+            sync(.slurp, .leftToRight)
+            Divider()
+            sync(.force, .rightToLeft)
+            sync(.slurp, .rightToLeft)
+            Divider()
+            Button("Undo Last Sync…") { workspace.undoLastSync() }
+                .disabled(workspace.locked || !workspace.hasUndo)
+            Button("Show Recovery Files") { workspace.showRecoveryFiles() }
+                .disabled(workspace.locked)
+        }
+    }
 
-/// Menu commands, delivered to the panes (object: `Side`) and sync controls (`SyncRequest`).
-extension Notification.Name {
-    static let syncRequested = Notification.Name("syncRequested")
-    static let selectAll = Notification.Name("selectAll")
-    static let selectNone = Notification.Name("selectNone")
+    private func selection(_ side: Side, all: Bool) -> some View {
+        let pane = workspace.browser(side)
+        return Button("\(all ? "Select" : "Deselect") All – \(side.rawValue) Pane") {
+            if all { pane.selectAll() } else { pane.deselectAll() }
+        }
+        .keyboardShortcut(all ? "a" : "n", modifiers: [.command, side == .left ? .shift : .option])
+        .disabled(workspace.locked || !pane.isReady || (all ? pane.visibleItems.isEmpty : pane.selection.isEmpty))
+    }
+
+    private func sync(_ mode: SyncMode, _ direction: SyncDirection) -> some View {
+        Button("Preview \(mode.rawValue) \(direction.arrow)…") {
+            workspace.preview(mode, direction: direction)
+        }
+        .keyboardShortcut(mode == .force ? "f" : "s", modifiers: [.command, direction == .leftToRight ? .shift : .option])
+        .disabled(!workspace.canPreview)
+    }
 }

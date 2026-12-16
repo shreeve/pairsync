@@ -1,6 +1,7 @@
 import XCTest
 @testable import PairSync
 
+@MainActor
 final class ListingTests: XCTestCase {
     func testParsesRsyncListing() throws {
         let output = """
@@ -14,9 +15,8 @@ final class ListingTests: XCTestCase {
         lrwxr-xr-x          10 2026/09/24 17:40:21 filelink
         -rw-r--r--           1 2026/09/24 17:40:21 new\\#012line
         -rw-r--r--           1 2026/09/24 17:40:21 back\\#134#123slash
-        rsync error: some files/attrs were not transferred (code 23)
         """
-        let items = RemoteHost.parseListing(output, in: "/srv")
+        let items = try RemoteHost.parseListing(output, in: "/srv")
         XCTAssertEqual(items.map(\.name), [".hid", "sub dir", " lead", "back\\#123slash", "big.bin", "f.txt", "filelink", "new\nline", "two  spaces.txt"])
         let f = try XCTUnwrap(items.first { $0.name == "f.txt" })
         XCTAssertEqual(f.path, "/srv/f.txt")
@@ -27,19 +27,38 @@ final class ListingTests: XCTestCase {
         XCTAssertEqual(items.filter(\.isHidden).map(\.name), [".hid"])
     }
 
-    func testParsesRootListing() {
-        let items = RemoteHost.parseListing("drwxr-xr-x  64 2026/09/24 17:32:08 etc\n", in: "/")
+    func testParsesRootListing() throws {
+        let items = try RemoteHost.parseListing("drwxr-xr-x  64 2026/09/24 17:32:08 etc\n", in: "/")
         XCTAssertEqual(items.map(\.path), ["/etc"])
     }
 
-    func testUnescapeLeavesPlainNamesAlone() {
-        XCTAssertEqual(RemoteHost.unescape("café"), "café")
-        XCTAssertEqual(RemoteHost.unescape("caf\\#303\\#251"), "café")
-        XCTAssertEqual(RemoteHost.unescape("a\\#1"), "a\\#1")
+    func testUnescapeLeavesPlainNamesAlone() throws {
+        XCTAssertEqual(try rsyncName("café"), "café")
+        XCTAssertEqual(try rsyncName("caf\\#303\\#251"), "café")
+        XCTAssertEqual(try rsyncName("a\\#1"), "a\\#1")
+    }
+
+    func testDisplayKeepsPathsDistinctAndOnOneLine() {
+        XCTAssertEqual("café 👨‍👩‍👧".displayPath, "café 👨‍👩‍👧")
+        XCTAssertEqual("a\nb\tc\rd".displayPath, #"a\nb\tc\rd"#)
+        XCTAssertEqual("report\u{202e}txt".displayPath, #"report\u{202e}txt"#)
+        XCTAssertNotEqual("a\nb".displayPath, "a\\nb".displayPath)
+        XCTAssertEqual(Int64(0).formattedFileSize, "0 bytes")
+    }
+
+    func testAmbiguousAndInvalidEntriesFailClosed() {
+        let row = "-rw-r--r--  3 2026/09/24 17:32:08 "
+        for name in ["..", "/etc", "sub/file", "new\\#000line", "\\#377"] {
+            XCTAssertThrowsError(try RemoteHost.parseListing(row + name, in: "/srv"), name)
+        }
+        XCTAssertThrowsError(try RemoteHost.parseListing(row + "same\n" + row + "same", in: "/srv"))
+        XCTAssertThrowsError(try RemoteHost.parseListing("unrecognized output", in: "/srv"))
     }
 
     func testHostNamesThatCouldBeOptionsAreRejected() {
-        XCTAssertNil(RemoteHost(""))
+        for badName in ["", "-host", "host:123", "me@-host", "user@a@b", "host/sub", "host\n"] {
+            XCTAssertNil(RemoteHost(badName))
+        }
         XCTAssertNil(RemoteHost("-oProxyCommand=evil"))
         XCTAssertNil(RemoteHost("user@host extra"))
         XCTAssertEqual(RemoteHost("deploy@example.com")?.name, "deploy@example.com")

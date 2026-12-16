@@ -1,96 +1,32 @@
 import Foundation
 
-// MARK: - Running tools
+struct SSH: Equatable, Sendable {
+    let config: String?
 
-struct ToolResult {
-    let status: Int32
-    let out: String
-    let err: String
-
-    /// The most useful stderr line (ssh prints warnings first and "Connection closed" last).
-    var failure: String {
-        err.split(whereSeparator: \.isNewline)
-            .first { !$0.hasPrefix("Warning:") && $0 != "Connection closed" }
-            .map(String.init) ?? "exit status \(status)"
+    init(config: String? = nil) {
+        self.config = config
     }
-}
 
-/// An error whose message is shown to the user as-is.
-struct UserError: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
-}
-
-/// Once per launch, before spawning anything: a child that exits before reading its input
-/// must not kill the app with SIGPIPE, and apps opened from Finder have no locale, which
-/// makes ssh and rsync mangle non-ASCII file names.
-let childProcessSetup: Void = {
-    signal(SIGPIPE, SIG_IGN)
-    if getenv("LC_ALL") == nil && getenv("LC_CTYPE") == nil { setenv("LANG", "en_US.UTF-8", 0) }
-}()
-
-/// Runs `tool` to completion without blocking the caller. stdout and stderr are
-/// drained concurrently, so output larger than a pipe buffer cannot deadlock.
-func runTool(_ tool: String, _ arguments: [String]) async -> ToolResult {
-    _ = childProcessSetup
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: tool)
-    process.arguments = arguments
-    let stdout = Pipe(), stderr = Pipe()
-    process.standardInput = FileHandle.nullDevice
-    process.standardOutput = stdout
-    process.standardError = stderr
-    let exit = process.exitStatus()
-    do { try process.run() } catch { return ToolResult(status: -1, out: "", err: error.localizedDescription) }
-    async let out = readToEnd(stdout)
-    async let err = readToEnd(stderr)
-    let (outData, errData) = await (out, err)
-    return ToolResult(status: await exit.value,
-                      out: String(decoding: outData, as: UTF8.self),
-                      err: String(decoding: errData, as: UTF8.self))
-}
-
-private func readToEnd(_ pipe: Pipe) async -> Data {
-    await withCheckedContinuation { done in
-        DispatchQueue.global().async { done.resume(returning: pipe.fileHandleForReading.readDataToEndOfFile()) }
-    }
-}
-
-extension Process {
-    /// The exit status, available once the process terminates. Call before `run()`.
-    func exitStatus() -> Task<Int32, Never> {
-        let stream = AsyncStream<Int32> { done in
-            terminationHandler = { done.yield($0.terminationStatus); done.finish() }
-        }
-        return Task { await stream.first { _ in true } ?? -1 }
-    }
-}
-
-/// Single-quotes `s` for a POSIX shell or csh.
-func shellQuote(_ s: String) -> String {
-    "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
-}
-
-// MARK: - SSH
-
-enum SSH {
-    /// Prepended to `options`; tests use it to point ssh at their own config file.
-    static var extraOptions: [String] = []
-
-    /// Options for every ssh and rsync connection. There is no terminal to prompt on, so
-    /// never ask and fail fast. Connections to a host share one multiplexed master, so
-    /// each directory listing costs a round trip instead of a full handshake. The socket
-    /// directory is checked each time, since /tmp can be cleaned while the app runs.
-    static var options: [String] {
-        var options = extraOptions + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"]
-        if let dir = controlDirectory {
+    /// ssh never has a terminal. Share the authenticated connection across folder loads.
+    var options: [String] {
+        var options = config.map { ["-F", $0] } ?? []
+        options += [
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
+            "-o", "ClearAllForwardings=yes", "-o", "UpdateHostKeys=no"
+        ]
+        if let dir = Self.controlDirectory {
             options += ["-o", "ControlMaster=auto", "-o", "ControlPath=\(dir)/%C", "-o", "ControlPersist=60"]
         }
         return options
     }
 
-    /// rsync's `-e` value. rsync splits it on whitespace, which the options never contain.
-    static var rsh: String { (["ssh"] + options).joined(separator: " ") }
+    /// rsync parses -e itself. Double a quote within a quoted argument.
+    var rsh: String {
+        (["/usr/bin/ssh"] + options).map { word in
+            if !word.contains(where: { $0.isWhitespace || $0 == "'" || $0 == "\"" }) { return word }
+            return "'" + word.replacingOccurrences(of: "'", with: "''") + "'"
+        }.joined(separator: " ")
+    }
 
     /// A private directory for control sockets. Socket paths are capped at 104 bytes and ssh
     /// appends 17 while creating one, so this must be short ($TMPDIR is too long). If the
@@ -108,114 +44,169 @@ enum SSH {
     }
 }
 
-// MARK: - RemoteHost
-
-/// A host reached through the user's own ssh setup (keys, ~/.ssh/config aliases, ProxyJump).
-struct RemoteHost: Equatable {
-    /// `user@host` or an ssh config alias.
+/// A connected host is a value. Plans and delete confirmations keep their own copy.
+struct RemoteHost: Equatable, Sendable {
     let name: String
-    /// rsync 3.x on the host, if found; otherwise rsync runs whatever is on the remote PATH.
-    var rsyncPath: String?
+    let ssh: SSH
+    var rsync: RsyncBinary?
+    var rsyncPath: String? { rsync?.rawValue }
+    private(set) var isThisMac: Bool
+    private var bootSession: String?
 
-    /// Rejects names that ssh or rsync would read as an option or split into several words.
-    init?(_ name: String) {
-        guard !name.isEmpty, !name.hasPrefix("-"), !name.contains(where: \.isWhitespace) else { return nil }
+    /// rsync treats a colon as a host delimiter. Ports belong in the SSH config.
+    init?(_ name: String, ssh: SSH = SSH()) {
+        let parts = name.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count <= 2, parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }),
+              name.allSatisfy({ $0.isLetter || $0.isNumber || "._-+%@".contains($0) })
+        else { return nil }
         self.name = name
+        self.ssh = ssh
+        let host = String(parts.last ?? "").lowercased()
+        isThisMac = host == "localhost" || host == "127.0.0.1"
     }
 
-    /// Connects, returning the login directory and finding the host's rsync 3.x (Force and
-    /// Slurp need it; macOS ships openrsync, so look for Homebrew's or MacPorts'). Without
-    /// one, rsync falls back to whatever `rsync` is on the host's PATH.
-    mutating func connect() async throws -> String {
-        let script = #"pwd; for p in /opt/homebrew/bin/rsync /opt/local/bin/rsync; do "$p" --version 2>/dev/null | grep -q "rsync  *version [3-9]" && { echo "$p"; break; }; done; true"#
-        let result = await runTool("/usr/bin/ssh", SSH.options + [name, "sh -c \(shellQuote(script))"])
-        guard result.status == 0 else { throw UserError(result.failure) }
-        let paths = result.out.split(separator: "\n").filter { $0.hasPrefix("/") }.map(String.init)
-        guard let home = paths.first else { throw UserError("Unexpected reply from \(name)") }
-        rsyncPath = paths.dropFirst().first
-        return home
-    }
-
-    /// Lists `dir` with rsync, which reports exact dates and escapes odd bytes unambiguously.
-    /// `-k` shows symlinked folders as folders.
-    func list(_ dir: String) async throws -> [FileItem] {
-        guard rsyncTool != "/usr/bin/rsync" else {
-            throw UserError("Browsing remote folders needs rsync 3 on this Mac: brew install rsync")
-        }
-        var arguments = ["--list-only", "--no-h", "-k", "-e", SSH.rsh]
-        if let rsyncPath { arguments.append("--rsync-path=\(rsyncPath)") }
-        let result = await runTool(rsyncTool, arguments + [self.rsyncPath(dir.hasSuffix("/") ? dir : dir + "/")])
-        // 23/24: some entries (like dangling symlinks) couldn't be read; the folder itself
-        // was, since its "." line came through. Show the rest.
-        guard result.status == 0 || [23, 24].contains(result.status) && !result.out.isEmpty else {
-            throw UserError(result.failure)
-        }
-        return Self.parseListing(result.out, in: dir)
-    }
-
-    /// `host:path` for rsync. The remote side expands `*`, `?` and `[`, so a path with any of
-    /// them has those and `\` escaped; without them a `\` is already literal.
-    func rsyncPath(_ path: String) -> String {
-        guard path.contains(where: { "*?[".contains($0) }) else { return "\(name):\(path)" }
-        let escaped = path.reduce(into: "") { out, c in
-            if "\\*?[]".contains(c) { out.append("\\") }
-            out.append(c)
-        }
-        return "\(name):\(escaped)"
-    }
-
-    func remove(_ path: String) async throws {
-        let result = await runTool("/usr/bin/ssh", SSH.options + [name, "rm -rf -- \(shellQuote(path))"])
-        guard result.status == 0 else { throw UserError(result.failure) }
-    }
-
-    /// Parses `rsync --list-only` lines: `drwxr-xr-x   416 2026/09/24 17:39:18 name`.
-    /// The name is everything after the fourth field and one space, so names with
-    /// leading or repeated spaces survive.
-    static func parseListing(_ output: String, in dir: String) -> [FileItem] {
-        output.split(separator: "\n").compactMap { line -> FileItem? in
-            var fields: [Substring] = []
-            var rest = line[...]
-            for _ in 0..<4 {
-                rest = rest.drop { $0 == " " }
-                let field = rest.prefix { $0 != " " }
-                guard !field.isEmpty else { return nil }
-                fields.append(field)
-                rest = rest[field.endIndex...]
-            }
-            let mode = fields[0]
-            guard rest.first == " ", mode.count >= 10, let kind = mode.first, "-dlbcps".contains(kind) else { return nil }
-            let name = unescape(rest.dropFirst())
-            guard name != "." else { return nil }
-            return FileItem(path: (dir as NSString).appendingPathComponent(name), name: name,
-                            isDirectory: kind == "d", isHidden: name.hasPrefix("."),
-                            size: Int64(fields[1]) ?? 0, modified: dateFormat.date(from: "\(fields[2]) \(fields[3])"))
-        }.sorted(by: FileItem.displayOrder)
-    }
-
-    private static let dateFormat: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
-        return formatter
+    /// Use the Mac's boot session to recognize loopback even through ~/.ssh/config
+    /// aliases. The value is not logged or persisted.
+    private static let localBootSession: String? = {
+        var length = 0
+        guard sysctlbyname("kern.bootsessionuuid", nil, &length, nil, 0) == 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: length)
+        guard sysctlbyname("kern.bootsessionuuid", &bytes, &length, nil, 0) == 0 else { return nil }
+        return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
     }()
 
-    /// Undoes rsync's `\#ooo` escapes (octal bytes; a literal backslash is `\#134`).
-    static func unescape(_ name: Substring) -> String {
-        guard name.contains("\\#") else { return String(name) }
-        var bytes: [UInt8] = []
-        var rest = name.utf8[...]
-        while let byte = rest.first {
-            let digits = rest.dropFirst(2).prefix(3)
-            if byte == UInt8(ascii: "\\"), rest.dropFirst().first == UInt8(ascii: "#"), digits.count == 3,
-               let value = UInt8(String(decoding: digits, as: UTF8.self), radix: 8) {
-                bytes.append(value)
-                rest = rest.dropFirst(5)
-            } else {
-                bytes.append(byte)
-                rest = rest.dropFirst()
-            }
+    private static let sessionProbe = #"/usr/sbin/sysctl -n kern.bootsessionuuid 2>/dev/null || uname -n"#
+
+    private func shell(_ script: String, input: Data? = nil) async throws -> String {
+        let command = Command("/usr/bin/ssh", ssh.options + [name, "sh -c \(shellQuote(script))"], input: input)
+        return try await command.run().output()
+    }
+
+    mutating func connect() async throws -> String {
+        let script = #"""
+        printf 'PairSync\0%s\0%s\0' "$PWD" "$(\#(Self.sessionProbe))"
+        for p in /opt/homebrew/bin/rsync /opt/local/bin/rsync; do
+            "$p" --version 2>/dev/null | grep -q 'rsync  *version [3-9]' && { printf '%s' "$p"; break; }
+        done
+        exit 0
+        """#
+        let fields = try await shell(script).components(separatedBy: "\0")
+        guard fields.count == 4, fields[0].hasSuffix("PairSync"), fields[1].isAbsoluteFolder,
+              !fields[2].isEmpty, fields[3].isEmpty || RsyncBinary(rawValue: fields[3]) != nil
+        else { throw UserError("Unexpected login response from \(name).") }
+        bootSession = fields[2]
+        isThisMac = isThisMac || fields[2] == Self.localBootSession
+        rsync = RsyncBinary(rawValue: fields[3])
+        return fields[1]
+    }
+
+    /// rsync normally puts the remote path in a shell command. Globs may
+    /// expand there and a backslash-newline can be consumed as a continuation.
+    /// Start the server in the literal directory and give rsync only "./".
+    var rsyncTarget: String { "\(name):./" }
+
+    private static let directoryID = #"if [ "$(uname)" = Darwin ]; then stat -f %d:%i .; else stat -c %d:%i .; fi"#
+
+    func rsyncOptions(in dir: String, matching expected: String? = nil) -> [String] {
+        var start = #"cd -P "$1" || exit 1; shift; "#
+        // Verify after cd, in the very process that will exec the server. A
+        // renamed folder or retargeted link cannot redirect an approved run.
+        if let expected {
+            start += #"[ "$(\#(Self.directoryID))" = \#(shellQuote(expected)) ] || { echo "Remote folder changed. Preview again." >&2; exit 1; }; "#
         }
-        return String(decoding: bytes, as: UTF8.self)
+        start += #"exec "$@""#
+        let program = rsyncPath ?? "rsync"
+        let server = "sh -c \(shellQuote(start)) sh \(shellQuote(dir)) \(program)"
+        return ["-e", ssh.rsh, "--rsync-path=\(server)"]
+    }
+
+    /// Run all guard checks in the same remote working directory as the action.
+    private func checkedDirectory(_ dir: String) throws -> String {
+        guard dir.isAbsoluteFolder, let bootSession else { throw UserError("Reconnect to \(name) and review the folder.") }
+        return #"""
+        cd -P \#(shellQuote(dir)) || exit 1
+        [ "$(\#(Self.sessionProbe))" = \#(shellQuote(bootSession)) ] || {
+            echo "The remote machine changed. Reconnect and review the folders again." >&2
+            exit 1
+        }
+        """#
+    }
+
+    func identity(in dir: String, protectRoot: Bool = false) async throws -> String {
+        let script = #"""
+        \#(try checkedDirectory(dir))
+        \#(protectRoot ? #"[ "$PWD" != / ] || { echo "Can't mirror to the filesystem root." >&2; exit 1; }"# : "")
+        \#(Self.directoryID)
+        """#
+        let output = try await shell(script).trimmingCharacters(in: .newlines)
+        guard !output.isEmpty, !output.contains(where: \.isNewline) else {
+            throw UserError("Can't identify the folder on \(name).")
+        }
+        return output
+    }
+
+    enum PathTest: String {
+        case existing = #"[ -e "$p" ] || [ -L "$p" ]"#
+        case unreadable = #"[ ! -r "$p" ]"#
+    }
+
+    /// Check candidate paths in one SSH session. Names travel as NUL-delimited
+    /// data and never become shell code.
+    func paths(_ paths: [String], in dir: String, matching test: PathTest) async throws -> Set<String> {
+        guard !paths.isEmpty else { return [] }
+        let check = #"for p do if \#(test.rawValue); then printf '%s\0' "$p"; fi; done"#
+        let script = try checkedDirectory(dir) + "\nxargs -0 sh -c \(shellQuote(check)) sh"
+        let output = try await shell(script, input: paths.nulDelimited)
+        return Set(output.split(separator: "\0").map(String.init))
+    }
+
+    private static let statVersions = #"""
+    case "$(uname)" in
+        Darwin) xargs -0 stat -f '%d:%i:%z:%p:%.9Fm:%.9Fc' ;;
+        *) xargs -0 stat -c '%d:%i:%s:%f:%y:%z' ;;
+    esac
+    """#
+
+    /// One record per path, in input order. No filenames are parsed from stat.
+    func versions(_ paths: [String], in dir: String, includeFolderAccess: Bool = false) async throws -> String {
+        guard !paths.isEmpty || includeFolderAccess else { return "" }
+        var script = try checkedDirectory(dir) + "\n"
+        if includeFolderAccess {
+            script += "if [ \"$(uname)\" = Darwin ]; then stat -f '%p:%u:%g' .; else stat -c '%f:%u:%g' .; fi || exit 1\n"
+        }
+        if !paths.isEmpty { script += Self.statVersions }
+        let output = try await shell(script, input: paths.lazy.map { "./" + $0 }.nulDelimited)
+        let count = paths.count + (includeFolderAccess ? 1 : 0)
+        guard output.utf8.last == 10, output.utf8.lazy.filter({ $0 == 10 }).count == count else {
+            throw UserError("Can't verify the files on \(name). Please refresh the folder.")
+        }
+        return String(output.dropLast())
+    }
+
+    func list(_ dir: String) async throws -> [FileItem] {
+        try requireRsync()
+        guard dir.isAbsoluteFolder else { throw UserError("Choose a folder with an absolute path.") }
+        let arguments = ["--list-only", "--no-h", "-k"] + rsyncOptions(in: dir) + [rsyncTarget]
+        let output = try await Command(rsyncTool, arguments).run().output()
+        return try Self.parseListing(output, in: dir)
+    }
+
+    /// Compare both stamps and remove the item in a single SSH command, so
+    /// a reconnect or a changed working directory can't redirect a deletion.
+    func remove(_ item: String, in dir: String, matching versions: String) async throws {
+        guard item.isItemName else { throw UserError("Invalid item to delete.") }
+        let script = #"""
+        \#(try checkedDirectory(dir))
+        read_versions() {
+            \#(Self.statVersions)
+        }
+        current=$(read_versions) || exit 1
+        [ "$current" = \#(shellQuote(versions)) ] || {
+            echo "The item changed. Refresh the folder and try again." >&2
+            exit 1
+        }
+        rm -rf -- \#(shellQuote("./" + item))
+        """#
+        _ = try await shell(script, input: ["./.", "./" + item].nulDelimited)
     }
 }
