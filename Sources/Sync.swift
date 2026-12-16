@@ -98,6 +98,7 @@ final class Workspace {
     let left: FileBrowserViewModel
     let right: FileBrowserViewModel
     let log = TransferLog()
+    @ObservationIgnored private(set) lazy var updates = AppUpdates(workspace: self)
     let recovery: RecoveryStore
     private(set) var hasUndo: Bool
     private(set) var activity = Activity.idle
@@ -149,7 +150,8 @@ final class Workspace {
 
     var isWorking: Bool { activity != .idle }
     var locked: Bool {
-        isWorking || folderPrompt != nil || filePreview != nil || review != nil || deletion != nil || showingSettings || error != nil
+        isWorking || updates.installing || folderPrompt != nil || filePreview != nil || review != nil ||
+            deletion != nil || showingSettings || error != nil
     }
     var canPreview: Bool { !locked && left.isReady && right.isReady }
     var source: FileBrowserViewModel { direction == .leftToRight ? left : right }

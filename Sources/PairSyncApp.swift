@@ -9,6 +9,7 @@ struct PairSyncApp: App {
         Window("PairSync", id: "main") {
             ContentView()
                 .environment(workspace)
+                .onAppear { workspace.updates.start() }
                 .onChange(of: theme, initial: true) { theme.apply() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     workspace.stop()
@@ -25,6 +26,13 @@ struct PairSyncCommands: Commands {
     @FocusedValue(\.paneFocus) private var paneFocus
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if workspace.updates.available {
+                Button("Check for Updates…") { workspace.updates.check() }
+                    .disabled(!workspace.updates.canCheck)
+                    .accessibilityIdentifier("checkForUpdates")
+            }
+        }
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { workspace.showingSettings = true }
                 .keyboardShortcut(",")

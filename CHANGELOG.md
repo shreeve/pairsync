@@ -2,6 +2,10 @@
 
 ## 0.8.2 · December 16, 2026
 
+### Update from PairSync
+
+- After installing 0.8.2, use **PairSync → Check for Updates…** for future releases. Automatic checks are on by default and can be turned off in **Settings → Updates**. PairSync asks before installing and waits for any sync, Undo or open review to finish before restarting.
+
 ### Select and inspect files
 
 - Checkmarks respond on the first click. Shift-click or use Shift with the arrow keys to select a range. Hold Command with Shift to add a range to earlier groups. ⌘A selects all visible items in the focused pane.

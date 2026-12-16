@@ -30,6 +30,22 @@
     <string>AppIcon</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>PairSync uses SSH to browse and sync with computers you choose on your local network.</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/shreeve/pairsync/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>9qw4SdMibz85lzCGhTuMpyBLwVfb2RJneseHfldPptw=</string>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SURequireFeedBundleIdentifier</key>
+    <true/>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUAllowsAutomaticUpdates</key>
+    <false/>
+    <key>SUEnableInstallerLauncherService</key>
+    <false/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

@@ -230,6 +230,32 @@ struct Fixture {
             }
         }
         try require(ui.main?.find("undo") == nil, "Recovery is not isolated")
+        if ui.process.bundleURL.flatMap({ Bundle(url: $0) })?.object(forInfoDictionaryKey: "SUFeedURL") != nil, !large {
+            try ui.measure("Update menu and automatic checks") {
+                func updateCommand() -> AXUIElement? {
+                    guard let bar = ui.app.attribute(kAXMenuBarAttribute),
+                          CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
+                    let items = (bar as! AXUIElement).children.first { $0.text == "PairSync" }?.children.first?.children ?? []
+                    return items.first { $0.text == "Check for Updates…" }
+                }
+                try wait("the enabled update command", seconds: 4) {
+                    updateCommand()?.attribute(kAXEnabledAttribute) as? Bool == true
+                }
+                try ui.key(kVK_ANSI_Comma, .maskCommand)
+                defer { if ui.main?.find("settings.automaticChecks") != nil { try? ui.key(kVK_Return) } }
+                func automatic() -> Bool? {
+                    ui.main?.find("settings.automaticChecks")?.attribute(kAXValueAttribute) as? Bool
+                }
+                _ = try ui.element("settings.automaticChecks")
+                try require(automatic() == true, "Automatic update checks should default on")
+                try ui.element("settings.automaticChecks").press()
+                try wait("disabling automatic checks") { automatic() == false }
+                try ui.element("settings.automaticChecks").press()
+                try wait("enabling automatic checks") { automatic() == true }
+                try ui.key(kVK_Return)
+                try wait("closing Settings") { ui.main?.find("settings.automaticChecks") == nil }
+            }
+        }
         if !large {
             try ui.measure("System, Light and Dark on the first menu") {
                 let menu = try ui.element("appearance")

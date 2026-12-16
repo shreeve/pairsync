@@ -44,7 +44,8 @@ cd "$(dirname "$0")/.."
 plutil -lint Resources/Info.plist
 version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
 echo "Building PairSync $version for Apple Silicon"
-swift build -c release --arch arm64
+swift build -c release --arch arm64 -Xswiftc -warnings-as-errors \
+    -Xlinker -rpath -Xlinker '@executable_path/../Frameworks'
 bin=$(swift build -c release --arch arm64 --show-bin-path)
 [[ "$(lipo -archs "$bin/PairSync")" == arm64 ]] || { echo "Expected an arm64 executable." >&2; exit 1; }
 
@@ -65,16 +66,36 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp "$bin/PairSync" "$app/Contents/MacOS/"
 cp Resources/Info.plist "$app/Contents/"
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
-
-if [[ "$identity" == - ]]; then
-    codesign --force --sign - "$app"
-else
-    codesign --force --options runtime --timestamp --sign "$identity" "$app"
+if ! $notarize; then
+    # A development build must never replace itself with a public release.
+    plutil -remove SUFeedURL "$app/Contents/Info.plist"
 fi
+
+# Embed only the Apple silicon runtime. PairSync runs outside the App Sandbox
+# and uses Sparkle's in-process launcher and downloader, without XPC services.
+sparkle=.build/artifacts/sparkle/Sparkle
+framework="$app/Contents/Frameworks/Sparkle.framework"
+ditto --arch arm64 "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$framework"
+cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+for component in Headers PrivateHeaders Modules XPCServices; do
+    rm -r "$framework/$component" "$framework/Versions/Current/$component"
+done
+
+sign_code() {
+    if [[ "$identity" == - ]]; then
+        codesign --force --sign - "$1"
+    else
+        codesign --force --options runtime --timestamp --sign "$identity" "$1"
+    fi
+}
+sign_code "$framework/Versions/Current/Autoupdate"
+sign_code "$framework/Versions/Current/Updater.app"
+sign_code "$framework"
+sign_code "$app"
 codesign --verify --deep --strict --verbose "$app"
 
 if $notarize; then

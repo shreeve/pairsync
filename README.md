@@ -33,13 +33,17 @@ Homebrew installs PairSync and its rsync dependency together.
 brew install --cask shreeve/tap/pairsync
 ```
 
-Already using the cask? Quit PairSync, then run `brew update` followed by `brew upgrade --cask shreeve/tap/pairsync`.
+Already using the cask? Quit PairSync, then run `brew update` followed by `brew upgrade --cask --greedy-auto-updates shreeve/tap/pairsync`.
 
 ### Direct download
 
 1. Install rsync 3 with `brew install rsync` or `sudo port install rsync`. PairSync looks in `/opt/homebrew/bin` and `/opt/local/bin`. The remote Mac can use Apple's built-in rsync.
 2. Download the DMG from [GitHub Releases](https://github.com/shreeve/pairsync/releases/latest). Each release includes a matching `.dmg.sha256` file and instructions for verifying the download.
 3. Open the image, drag PairSync to Applications, eject the image and open PairSync from Applications.
+
+### In-app updates
+
+Starting with 0.8.2, both installs support **PairSync → Check for Updates…**. PairSync checks GitHub daily through [Sparkle](https://sparkle-project.org/) and asks before installing. The updater verifies the signed feed and disk image and waits for any active sync, Undo or open review to finish before restarting. Turn off automatic checks in **Settings → Updates** if you prefer to update manually. Keep rsync current separately.
 
 ## Choose what to copy
 

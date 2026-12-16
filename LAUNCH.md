@@ -16,18 +16,24 @@ Omit `--dmg` for an app-only build. With no identity set, the script signs the c
 
 The DMG contains `PairSync.app` and a link to `/Applications`. Local rsync 3 must be installed separately. The app uses your existing SSH configuration.
 
+SwiftPM resolves the pinned [Sparkle](https://sparkle-project.org/documentation/) framework. The packaging script embeds its arm64 runtime and license and signs each nested executable before the app. Builds without `--notarize` omit the public feed so they cannot update themselves to a public build.
+
 ## Prepare a release
 
 1. Set `CFBundleShortVersionString` and increment `CFBundleVersion` in [Resources/Info.plist](Resources/Info.plist). The bundle, Settings and image name share this version. Keep the minimum system version in sync with [Package.swift](Package.swift).
 2. Preserve the bundle identifier when upgrading existing users. Changing it requires a plan for migrating preferences.
 3. Update the [changelog](CHANGELOG.md) and run the checks in [HANDOFF.md](HANDOFF.md). When the artwork changes, regenerate the icon with `swift Scripts/create-icon.swift`. The normal build uses the checked-in icon.
 4. For distribution outside the Mac App Store, use an available Developer ID Application identity and a configured Keychain profile for `notarytool`. Never put credentials in the repository.
+5. Sparkle uses a separate Ed25519 key in the login Keychain under the account `pairsync`. On the feed-signing Mac, run `swift package resolve` and `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account pairsync -p`. The public value must match `SUPublicEDKey` in the plist. Preserve the original key in an encrypted backup. When moving to a new Mac, transfer it securely using [Sparkle's key tools](https://sparkle-project.org/documentation/). Generating a replacement breaks trust with installed copies.
 
 ```sh
 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="your-keychain-profile" \
 ./Scripts/build-app.sh --dmg --notarize
+./Scripts/make-appcast.sh
 ```
+
+Run the feed step only on the final stapled DMG. It embeds the matching changelog section, signs the feed and DMG with the PairSync key, and verifies both signatures and the version, bundle ID, URL and byte count. Keep `CFBundleVersion` strictly increasing. If a release file changes, rebuild and verify the feed before uploading.
 
 Setting a signing identity enables hardened runtime and a secure timestamp. **Only `--notarize` submits software to Apple.** PairSync verifies two distributable artifacts, the standalone app and the DMG. It attaches the app’s existing Apple ticket when available. Otherwise it submits a ZIP of the signed app, waits for acceptance and staples the app before creating the image. It then signs, submits and staples the DMG. The script prints a submission ID and checks for `Accepted` for each upload.
 
@@ -67,6 +73,6 @@ Transfer the final image to a Mac with no previous PairSync installation. Check 
 ## Publish to GitHub and Homebrew
 
 1. Check that the release commit on `main` matches the tested build inputs. Tag that commit `v<version>` and push the tag.
-2. Draft a [GitHub release](https://github.com/shreeve/pairsync/releases) for that tag. Attach `PairSync-<version>.dmg` and `PairSync-<version>.dmg.sha256`. Compare both uploaded files with the verified originals before publishing. Check the public download again after publication.
-3. Update [the Homebrew cask](https://github.com/shreeve/homebrew-tap/blob/main/Casks/pairsync.rb) with the same version and final DMG hash. Keep the macOS, architecture and rsync requirements aligned with the app. Preserve Gatekeeper quarantine and leave recovery files out of `zap`.
+2. Draft a [GitHub release](https://github.com/shreeve/pairsync/releases) for that tag. Attach `PairSync-<version>.dmg`, `PairSync-<version>.dmg.sha256` and `appcast.xml` from `dist/`. Compare all three uploaded files with the originals before publishing. Make the release latest. Download the public assets again and verify that [the stable update URL](https://github.com/shreeve/pairsync/releases/latest/download/appcast.xml) serves the exact signed feed. Use **PairSync → Check for Updates…** on a disposable installation.
+3. Update [the Homebrew cask](https://github.com/shreeve/homebrew-tap/blob/main/Casks/pairsync.rb) with the same version and final DMG hash. Keep `auto_updates true`, Sparkle livecheck by short version, and the macOS, architecture and rsync requirements aligned with the app. Preserve Gatekeeper quarantine and leave recovery files out of `zap`.
 4. After publishing the tap, refresh it and run `brew audit --cask --strict --online shreeve/tap/pairsync` and `brew fetch --cask shreeve/tap/pairsync`. Verify a fresh cask install and its signature on a Mac without an existing PairSync installation.

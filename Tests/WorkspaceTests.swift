@@ -20,6 +20,38 @@ final class WorkspaceTests: XCTestCase {
         return ws
     }
 
+    func testUpdaterWaitsForSyncUndoAndAlertsBeforeRelaunching() async throws {
+        let ws = try await workspace()
+        let updates = ws.updates
+        XCTAssertFalse(updates.postponeIfBusy { XCTFail("An idle updater handles its own installation") })
+        var completions = [String]()
+        ws.left.selectAll()
+        ws.preview(.slurp)
+        try await waitFor { !ws.isWorking }
+        ws.apply(try XCTUnwrap(ws.review))
+        XCTAssertTrue(updates.postponeIfBusy { completions.append(ws.status) })
+        XCTAssertTrue(completions.isEmpty)
+        try await waitFor { ws.canPreview && completions.count == 1 }
+        XCTAssertEqual(completions, ["Sync completed"])
+
+        ws.undoLastSync()
+        try await waitFor { !ws.isWorking }
+        ws.apply(try XCTUnwrap(ws.review))
+        XCTAssertTrue(updates.postponeIfBusy { completions.append(ws.status) })
+        try await waitFor { ws.canPreview && completions.count == 2 }
+        XCTAssertEqual(completions, ["Sync completed", "Last sync undone"])
+
+        ws.showingSettings = true
+        XCTAssertTrue(updates.postponeIfBusy { completions.append("ready") })
+        ws.error = "A warning to review"
+        ws.showingSettings = false
+        await Task.yield()
+        XCTAssertEqual(completions.count, 2)
+        ws.error = nil
+        try await waitFor { completions.count == 3 }
+        XCTAssertEqual(completions.last, "ready")
+    }
+
     func testNavigationClearsRowsAndGatesBothCommandPaths() async throws {
         let ws = try await workspace()
         ws.left.selectAll()

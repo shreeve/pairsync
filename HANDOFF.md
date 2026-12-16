@@ -1,6 +1,8 @@
 # Maintainer guide
 
-Start with [README.md](README.md) for the user-visible behavior and [LAUNCH.md](LAUNCH.md) for packaging. This is a Swift 6 executable package with no third-party Swift dependencies.
+Start with [README.md](README.md) for the user-visible behavior and [LAUNCH.md](LAUNCH.md) for packaging. This Swift 6 executable package pins Sparkle for in-app updates. SwiftPM fetches the framework on the first build.
+
+`AppUpdates` starts once per workspace when a distribution bundle provides a feed. Sparkle manages the user's check schedule. The workspace lock gates manual and scheduled checks. If the user accepts an already offered update during a transfer, Sparkle's relaunch waits for the workspace to unlock. `WorkspaceTests` covers this during sync, Undo and overlapping sheets.
 
 ## Follow a transfer
 
@@ -57,7 +59,7 @@ Quit other copies of PairSync. Run these from a logged-in Mac with Accessibility
 PAIRSYNC_TEST_PEER=your-ssh-alias ./Scripts/test-window.swift
 ```
 
-The script sets a temporary home for the launched app, verifies the displayed endpoints and checks that undo reads from the isolated recovery folder. It exercises the SSH editor, Appearance menu, Quick Look text, range selection, whole-folder confirmation in both directions, preview totals, filtering, Escape, sync and Undo. It compares the files after cancellation, sync and restoration.
+The script sets a temporary home for the launched app, verifies the displayed endpoints and checks that undo reads from the isolated recovery folder. It exercises the SSH editor, Appearance menu, Quick Look text, range selection, whole-folder confirmation in both directions, preview totals, filtering, Escape, sync and Undo. It compares the files after cancellation, sync and restoration. On a distribution build the small run also checks the update command and automatic-check preference.
 
 The optional peer run requires a trusted host with noninteractive SSH login. It creates a private `000-PairSync-<UUID>` folder in the remote login directory, opens it through the accessibility action and uses it as a read-only source for the sync. The script removes its two files and the folder on exit. All destinations and recovery files stay local. Run the 10,000-file case separately.
 

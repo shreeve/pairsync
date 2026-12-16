@@ -71,6 +71,15 @@ struct SettingsSheet: View {
                     Text("Double-click or press Return to open a folder or preview a file. ⌘Y opens Quick Look. ⌘↑ goes up a folder. Escape closes the preview.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
+                if workspace.updates.available {
+                    @Bindable var updates = workspace.updates
+                    Section("Updates") {
+                        Toggle("Check for updates automatically", isOn: $updates.automaticChecks)
+                            .accessibilityIdentifier("settings.automaticChecks")
+                        Text("When enabled, PairSync checks daily and asks before installing. You can also choose PairSync → Check for Updates…")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
                 Section("About") {
                     LabeledContent("PairSync", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development build")
                     if rsyncTool == "/usr/bin/rsync" {
