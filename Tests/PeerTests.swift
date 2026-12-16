@@ -6,6 +6,26 @@ import XCTest
 /// Never accept a test directory from the environment.
 @MainActor
 final class PeerTests: XCTestCase {
+    private func sparseRoundTrip(_ host: RemoteHost, remote: String, server: [String]) async throws {
+        let root = try temporaryDirectory()
+        try createFolder(root + "/out")
+        try createFolder(root + "/in")
+        _ = try await Command("/usr/bin/ssh", server + ["mkdir -m 700 \(remote)"]).run().output()
+        let bytes = try makeSparseFile(root + "/out/test.db", length: 64 * 1024 * 1024, seed: 0x21)
+        let peer = SyncEndpoint(host: host, dir: remote)
+        let push = try SyncPlan(from: .init(dir: root + "/out"), to: peer, mode: .slurp, scope: .folder)
+        let preview = try await push.preview()
+        XCTAssertEqual(preview.transferBytes, Int64(bytes.count))
+        try await apply(preview)
+        let stat = #"if [ "$(uname)" = Darwin ]; then stat -f %b \#(remote)/test.db; else stat -c %b \#(remote)/test.db; fi"#
+        let count = try await Command("/usr/bin/ssh", server + [stat]).run().output()
+        let blocks = try XCTUnwrap(Int64(count.trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertLessThan(blocks * 512, Int64(bytes.count / 8))
+        let pull = try SyncPlan(from: peer, to: .init(dir: root + "/in"), mode: .force, scope: .selection(["test.db"]))
+        try await apply(pull.preview())
+        try assertSparseCopy(root + "/in/test.db", bytes: bytes)
+    }
+
     func testRoundTrip() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let name = env["PAIRSYNC_TEST_HOST"] ?? env["PAIRSYNC_TEST_PEER"] else {
@@ -25,6 +45,7 @@ final class PeerTests: XCTestCase {
         let servers: [RsyncBinary?] = host.rsync == nil ? [nil] : [host.rsync, .system]
         for (index, server) in servers.enumerated() {
             host.rsync = server
+            try await sparseRoundTrip(host, remote: remoteRoot + "/sparse-\(index)", server: options)
             let dir = remoteRoot + "/run-\(index)"
             _ = try await Command("/usr/bin/ssh", options + [
                 "mkdir -p \(dir)/folder \(dir)/conflict && chmod 700 \(dir) && touch \(dir)/keep \(dir)/folder/.stale \(dir)/conflict/old"

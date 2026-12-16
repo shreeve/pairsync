@@ -176,7 +176,8 @@ struct RecoveryStore: Sendable {
             let before = folder.appending(path: "Before")
             try FileManager.default.createDirectory(at: before, withIntermediateDirectories: false)
             let saved = SyncEndpoint(dir: before.path)
-            let copy = try SyncPlan(from: target, to: saved, mode: .slurp, scope: .recovery(paths.before), checksum: true)
+            let copy = try SyncPlan(from: target, to: saved, mode: .slurp, scope: .recovery(paths.before),
+                                    checksum: true, sparseFiles: preview.plan.sparseFiles)
             let folders = try await copy.validateFolders()
             guard try folders.id(for: target, source: true) == expected else { throw Self.changed }
             _ = try await copy.command(dryRun: false, folders: folders).run().output()
@@ -231,7 +232,7 @@ struct RecoveryStore: Sendable {
             // Unselected siblings can legitimately differ. A selection also
             // leaves the parent metadata out of its contract.
             let check = try SyncPlan(from: preview.plan.source, to: target, mode: .force,
-                                     scope: .recovery(saved.paths.all), checksum: true)
+                                     scope: .recovery(saved.paths.all), checksum: true, sparseFiles: preview.plan.sparseFiles)
             let remaining = try await check.preview()
             guard remaining.folders == preview.folders,
                   remaining.changes.allSatisfy({ !saved.paths.rootChanged && $0.name == "." }),
@@ -279,11 +280,11 @@ struct RecoveryStore: Sendable {
         else { throw Self.invalid }
     }
 
-    func undoPreview(using connections: [RemoteHost]) async throws -> (RecoveryPoint, SyncPreview) {
+    func undoPreview(using connections: [RemoteHost], sparseFiles: Bool = true) async throws -> (RecoveryPoint, SyncPreview) {
         let point = try lastSync()
         let target = try point.target(using: connections)
         let plan = try SyncPlan(from: archive(point), to: target, mode: .force,
-                                scope: .recovery(point.paths.all), checksum: true)
+                                scope: .recovery(point.paths.all), checksum: true, sparseFiles: sparseFiles)
         try checkPlacement(plan)
         try await verifyUndo(point, at: target)
         let preview = try await plan.preview()

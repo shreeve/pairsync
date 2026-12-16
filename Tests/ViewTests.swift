@@ -68,7 +68,7 @@ final class ViewTests: XCTestCase {
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
         let content = PreviewSheet(review: review).environment(ws)
-        try await withView(content, size: NSSize(width: 730, height: 570)) { view in
+        try await withView(content, size: NSSize(width: 730, height: 594)) { view in
             let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
             let table = try XCTUnwrap(view.firstControl(NSTableView.self))
             XCTAssertNotNil(view.firstControl(NSTextField.self))
@@ -95,7 +95,7 @@ final class ViewTests: XCTestCase {
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
         XCTAssertTrue(review.preview.changes.isEmpty)
-        try await withView(PreviewSheet(review: review).environment(ws), size: NSSize(width: 730, height: 570)) { view in
+        try await withView(PreviewSheet(review: review).environment(ws), size: NSSize(width: 730, height: 594)) { view in
             XCTAssertNil(view.firstControl(NSTableView.self))
             XCTAssertNil(view.firstControl(NSSegmentedControl.self))
             ws.apply(review)
@@ -121,7 +121,7 @@ final class ViewTests: XCTestCase {
         XCTAssertNotNil(review.undo)
         XCTAssertEqual(review.preview.plan.title, "Undo Last Sync")
         let visible = PreviewSheet(review: review).environment(ws)
-        try await withView(visible, size: NSSize(width: 730, height: 570)) { view in
+        try await withView(visible, size: NSSize(width: 730, height: 594)) { view in
             let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
             let table = try XCTUnwrap(view.firstControl(NSTableView.self))
             let labels = (0..<picker.segmentCount).compactMap(picker.label(forSegment:))
@@ -196,6 +196,40 @@ final class ViewTests: XCTestCase {
             try await waitFor { table.numberOfRows == 1 }
             XCTAssertEqual(log.entries.first?.message, "Fresh start")
             XCTAssertEqual(log.omitted, 0)
+        }
+    }
+
+    func testLogStaysAtTheLineBeingReadUntilScrollingBackToBottom() async throws {
+        let log = TransferLog()
+        try await withView(LogPanel(log: log), size: NSSize(width: 920, height: 190)) { view in
+            let table = try XCTUnwrap(view.firstControl(NSTableView.self))
+            let scroll = try XCTUnwrap(table.enclosingScrollView)
+            log.append((1...200).map { "Add  file-\($0)" }, isError: false)
+            try await waitFor { table.rows(in: scroll.documentVisibleRect).upperBound == 200 }
+
+            @MainActor func scrollTo(_ y: CGFloat) {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+                NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+            }
+            scrollTo(440)
+            let reading = scroll.documentVisibleRect.minY
+            log.append("New activity")
+            try await waitFor { table.numberOfRows == 201 }
+            XCTAssertEqual(scroll.documentVisibleRect.minY, reading, accuracy: 1)
+            scrollTo(table.bounds.height)
+            log.append("Back at the bottom")
+            try await waitFor { table.rows(in: scroll.documentVisibleRect).upperBound == 202 }
+            let longPath = "Update  " + String(repeating: "Photos/", count: 80) + "Mountain.png"
+            log.append(longPath)
+            try await waitFor { table.rows(in: scroll.documentVisibleRect).upperBound == 203 }
+            let label = try XCTUnwrap(table.view(atColumn: 0, row: 202, makeIfNecessary: true) as? NSTextField)
+            XCTAssertEqual(table.rect(ofRow: 202).height, table.rect(ofRow: 201).height)
+            XCTAssertLessThanOrEqual(table.rect(ofRow: 202).maxY, scroll.documentVisibleRect.maxY + 1)
+            XCTAssertEqual(label.toolTip, longPath)
+            XCTAssertTrue(label.stringValue.hasSuffix(longPath))
+            XCTAssertTrue(label.isSelectable)
         }
     }
 }

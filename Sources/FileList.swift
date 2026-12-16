@@ -8,6 +8,7 @@ struct FileList: View {
     let side: Side
     let focus: WorkspaceFocusBinding
     @State private var cursor = 0
+    @State private var clickedRevision: UUID?
 
     private var focused: Bool { focus.wrappedValue == .files(side) }
     private var current: FileItem? {
@@ -17,7 +18,7 @@ struct FileList: View {
     var body: some View {
         ScrollViewReader { scroller in
             VStack(spacing: 0) {
-                if pane.isLoading {
+                if pane.isLoading && pane.visibleItems.isEmpty {
                     ProgressView("Loading folder…")
                 } else if let error = pane.loadError {
                     ContentUnavailableView {
@@ -58,40 +59,69 @@ struct FileList: View {
             .accessibilityIdentifier(side.identifier("files"))
             .accessibilityLabel("\(side.rawValue) files, \(workspace.source === pane ? "source" : "destination")")
             .accessibilityValue(current?.spokenName ?? "")
-            .accessibilityHint("Use arrow keys to move, Space to select, Return to open a folder and Command Up to go back.")
+            .accessibilityHint("Use arrows to move, Shift and arrows to select a range, Space to toggle, Return to preview a file or open a folder, and Command Up to go back.")
             .onKeyPress(keys: [.upArrow, .downArrow, .home, .end], phases: [.down, .repeat]) { press in
-                // AppKit adds function/numeric-pad flags to navigation keys.
-                let modifiers = press.modifiers.intersection([.command, .option, .shift, .control])
-                if press.key == .upArrow && modifiers == .command {
-                    if pane.path != "/" { pane.goUp() }
-                    return .handled
-                }
-                guard modifiers.isEmpty, !pane.visibleItems.isEmpty else { return .ignored }
-                let last = pane.visibleItems.count - 1
-                switch press.key {
-                case .upArrow: cursor = max(0, cursor - 1)
-                case .downArrow: cursor = min(last, cursor + 1)
-                case .home: cursor = 0
-                default: cursor = last
-                }
-                if let current {
-                    scroller.scrollTo(current.id)
-                    announce(current.spokenName + (pane.selection.contains(current.id) ? ", selected" : ""))
-                }
-                return .handled
+                navigate(press, scroller: scroller)
             }
-            .onKeyPress(keys: [.space, .return]) { press in
-                guard press.modifiers.isDisjoint(with: [.command, .option, .shift, .control]), let current else { return .ignored }
-                if press.key == .return && current.isDirectory { pane.open(current.path) }
-                else { toggle(current, at: cursor) }
-                return .handled
-            }
+            .onKeyPress(keys: [.space, .return, "a", "y"], action: select)
             .onChange(of: pane.path) { cursor = 0 }
             .onChange(of: pane.visibleItems.count) { cursor = min(cursor, max(0, pane.visibleItems.count - 1)) }
             .onChange(of: focused) {
                 if focused, let current { scroller.scrollTo(current.id) }
             }
         }
+    }
+
+    private func navigate(_ press: KeyPress, scroller: ScrollViewProxy) -> KeyPress.Result {
+        guard pane.isReady else { return .ignored }
+        // AppKit adds function/numeric-pad flags to navigation keys.
+        let modifiers = press.modifiers.intersection([.command, .option, .shift, .control])
+        if press.key == .upArrow && modifiers == .command {
+            if pane.path != "/" { pane.goUp() }
+            return .handled
+        }
+        guard modifiers.isEmpty || modifiers == .shift || modifiers == [.command, .shift],
+              !pane.visibleItems.isEmpty else { return .ignored }
+        let previous = cursor
+        let last = pane.visibleItems.count - 1
+        switch press.key {
+        case .upArrow: cursor = max(0, cursor - 1)
+        case .downArrow: cursor = min(last, cursor + 1)
+        case .home: cursor = 0
+        default: cursor = last
+        }
+        if let current {
+            scroller.scrollTo(current.id)
+            if modifiers.contains(.shift) {
+                extendSelection(to: cursor, from: previous, adding: modifiers.contains(.command))
+            } else {
+                pane.resetRange(at: cursor)
+                announce(current.spokenName + (pane.selection.contains(current.id) ? ", selected" : ""))
+            }
+        }
+        return .handled
+    }
+
+    private func select(_ press: KeyPress) -> KeyPress.Result {
+        guard pane.isReady, let current else { return .ignored }
+        if press.key == "a" {
+            guard press.modifiers == .command else { return .ignored }
+            pane.selectAll()
+        } else if press.key == "y" {
+            guard press.modifiers == .command, !current.isDirectory else { return .ignored }
+            workspace.previewFile(current, on: side)
+        } else if press.key == .space && press.modifiers == .shift {
+            extendSelection(to: cursor, from: cursor, adding: false)
+        } else {
+            guard press.modifiers.isDisjoint(with: [.command, .option, .shift, .control]) else { return .ignored }
+            if press.key == .return {
+                if current.isDirectory { pane.open(current.path) }
+                else { workspace.previewFile(current, on: side) }
+            } else {
+                toggle(current, at: cursor)
+            }
+        }
+        return .handled
     }
 
     private var columns: some View {
@@ -117,15 +147,26 @@ struct FileList: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onTapGesture(count: 2) {
+            .gesture(RowClick { count, modifiers in
+                guard !workspace.locked, !modifiers.contains(.control), pane.isReady, pane.visibleItems.indices.contains(index),
+                      pane.visibleItems[index] == item else { return }
                 focus.wrappedValue = .files(side)
-                if item.isDirectory { pane.open(item.path) }
-                else { toggle(item, at: index) }
-            }
-            .onTapGesture {
-                focus.wrappedValue = .files(side)
-                toggle(item, at: index)
-            }
+                if modifiers.contains(.shift) {
+                    extendSelection(to: index, from: cursor, adding: modifiers.contains(.command))
+                } else if count == 2 && cursor == index && !modifiers.contains(.command) {
+                    if item.isDirectory {
+                        pane.open(item.path)
+                    } else {
+                        // Undo only our own first click. Looking at a file
+                        // must leave the existing transfer selection intact.
+                        if clickedRevision == pane.revision { pane.toggle(item, at: index) }
+                        workspace.previewFile(item, on: side)
+                    }
+                } else {
+                    toggle(item, at: index)
+                    clickedRevision = count == 1 ? pane.revision : nil
+                }
+            })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(item.spokenName)
             .accessibilityValue(item.details(selected: selected))
@@ -136,11 +177,15 @@ struct FileList: View {
             .accessibilityActions {
                 if item.isDirectory {
                     Button("Open folder") { pane.open(item.path) }
+                } else {
+                    Button("Quick Look") { workspace.previewFile(item, on: side) }
                 }
             }
             .contextMenu {
                 if item.isDirectory {
                     Button("Open", systemImage: "folder") { pane.open(item.path) }
+                } else {
+                    Button("Quick Look", systemImage: "eye") { workspace.previewFile(item, on: side) }
                 }
                 Button(selected ? "Deselect" : "Select", systemImage: selected ? "circle" : "checkmark.circle") {
                     toggle(item, at: index)
@@ -158,6 +203,33 @@ struct FileList: View {
         cursor = index
         pane.toggle(item, at: index)
         announce(item.spokenName + (pane.selection.contains(item.id) ? ", selected" : ", deselected"))
+    }
+
+    private func extendSelection(to index: Int, from previous: Int, adding: Bool) {
+        pane.selectRange(to: index, from: previous, adding: adding)
+        cursor = index
+        announce("\(pane.selection.count.formatted()) selected")
+    }
+}
+
+/// A single recognizer fires immediately. A second click can open a folder
+/// or preview a file without making selections wait for a double-click timer.
+private struct RowClick: NSGestureRecognizerRepresentable {
+    let action: (Int, NSEvent.ModifierFlags) -> Void
+
+    final class Click: NSClickGestureRecognizer {
+        private(set) var count = 1
+
+        override func mouseDown(with event: NSEvent) {
+            count = event.clickCount
+            super.mouseDown(with: event)
+        }
+    }
+
+    func makeNSGestureRecognizer(context: Context) -> Click { Click() }
+
+    func handleNSGestureRecognizerAction(_ recognizer: Click, context: Context) {
+        action(recognizer.count, recognizer.modifierFlags)
     }
 }
 

@@ -25,6 +25,51 @@ final class RemoteTests: XCTestCase {
         XCTAssertNotEqual(host.ssh, SSH())
     }
 
+    func testQuickLookDownloadsOnlyOnePrivateFileAndRemovesIt() async throws {
+        var host = try await connect()
+        let root = try temporaryDirectory()
+        let name = "#' odd\n[?]*.bin"
+        let original = URL(fileURLWithPath: root).appendingPathComponent(name)
+        let bytes = Data([0, 1, 2, 255, 10, 13, 0, 200])
+        try bytes.write(to: original)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: original.path)
+        try write(root + "/unrelated")
+        try FileManager.default.createSymbolicLink(atPath: root + "/link", withDestinationPath: name)
+        for binary in [host.rsync, .system] {
+            host.rsync = binary
+            let items = try await host.list(root)
+            let endpoint = SyncEndpoint(host: host, dir: root)
+            let file = try XCTUnwrap(items.first { $0.name == name })
+            let request = FilePreview(item: file, side: .left, endpoint: endpoint)
+            let directory: URL
+            do {
+                let result = try await request.load()
+                directory = result.url.deletingLastPathComponent()
+                XCTAssertNotEqual(result.url.path, original.path)
+                XCTAssertEqual(try Data(contentsOf: result.url), bytes)
+                XCTAssertFalse(FileManager.default.isExecutableFile(atPath: result.url.path))
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [name])
+                if binary != .system {
+                    result.discardTemporaryCopy()
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: result.url.path))
+                }
+            }
+            try await waitFor { !FileManager.default.fileExists(atPath: directory.path) }
+            XCTAssertEqual(try Data(contentsOf: original), bytes)
+            let link = try XCTUnwrap(items.first { $0.name == "link" })
+            do {
+                _ = try await FilePreview(item: link, side: .left, endpoint: endpoint).load()
+                XCTFail("A link cannot be a preview download")
+            } catch { XCTAssertTrue(error is UserError) }
+            try (bytes + bytes).write(to: original)
+            do {
+                _ = try await request.load()
+                XCTFail("A download exceeded the listed size")
+            } catch { XCTAssertTrue(error is UserError) }
+            try bytes.write(to: original)
+        }
+    }
+
     func testCancelInFlightSSHPushPreservesOriginalBytes() async throws {
         var host = try await connect()
         let root = try temporaryDirectory()

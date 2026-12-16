@@ -26,6 +26,14 @@ struct SettingsSheet: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Section("Sync") {
+                    Toggle("Keep source items selected after a successful sync", isOn: $workspace.keepSelection)
+                        .accessibilityIdentifier("settings.keepSelection")
+                    Text("By default, checks clear after a verified sync. With nothing selected, PairSync asks before previewing the entire folder.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Toggle("Use sparse files", isOn: $workspace.sparseFiles)
+                        .accessibilityIdentifier("settings.sparseFiles")
+                    Text("Save space by skipping long runs of zeros during sync, recovery and undo. Turn this off for files that reserve disk space in advance.")
+                        .font(.callout).foregroundStyle(.secondary)
                     Toggle("Compare file contents by checksum", isOn: $workspace.checksum)
                     Text("Normally rsync checks size and modification time. Checksums also detect same-size edits with matching timestamps, but read both copies.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -58,7 +66,9 @@ struct SettingsSheet: View {
                         shortcuts("Show hidden files", "⇧⌘.", "")
                         shortcuts("Review undo", "⌥⌘Z", "")
                     }
-                    Text("Use ↑ and ↓ to move, Space to select, Return to open a folder and ⌘↑ to go up. Escape cancels a review.")
+                    Text("Click or press Space to toggle an item. Shift-click or use ⇧↑ and ⇧↓ for a range. Hold ⌘ with Shift to add another range. ⌘A selects all visible items in the focused pane.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text("Double-click or press Return to open a folder or preview a file. ⌘Y opens Quick Look. ⌘↑ goes up a folder. Escape closes the preview.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Section("About") {

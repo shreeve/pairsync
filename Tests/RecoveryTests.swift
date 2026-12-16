@@ -43,6 +43,27 @@ final class RecoveryTests: XCTestCase {
         XCTAssertFalse(store.hasLatest)
     }
 
+    func testSparseFilesStaySmallDuringSyncCaptureAndUndo() async throws {
+        let (plan, store) = try fixture(.selection(["database"]))
+        let source = plan.source.dir + "/database"
+        let target = plan.destination.dir + "/database"
+        // APFS on Apple silicon can allocate gaps up to 16 MiB between
+        // writes. Verify that both originals are actually sparse first.
+        let length = 64 * 1024 * 1024
+        let incoming = try makeSparseFile(source, length: length, seed: 0x48)
+        let original = try makeSparseFile(target, length: length, seed: 0x23)
+        try assertSparseCopy(source, bytes: incoming)
+        try assertSparseCopy(target, bytes: original)
+        let preview = try await plan.preview()
+        XCTAssertEqual(preview.transferBytes, Int64(length))
+        let point = try await transfer(preview, store: store)
+        let saved = store.archive(point).dir + "/database"
+        try assertSparseCopy(target, bytes: incoming)
+        try assertSparseCopy(saved, bytes: original)
+        try await undo(store)
+        try assertSparseCopy(target, bytes: original)
+    }
+
     private func assertCannotUndo(_ store: RecoveryStore, file: StaticString = #filePath, line: UInt = #line) async {
         do {
             _ = try await store.undoPreview(using: [])

@@ -21,7 +21,7 @@ struct ContentView: View {
     @FocusState private var focus: WorkspaceFocus?
     @State private var returnFocus: WorkspaceFocus?
 
-    var body: some View {
+    @ViewBuilder private var mainWindow: some View {
         @Bindable var workspace = workspace
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -44,6 +44,12 @@ struct ContentView: View {
         }
         .frame(minWidth: 920, minHeight: 520)
         .focusedSceneValue(\.paneFocus, $focus)
+        .onChange(of: workspace.folderPrompt?.id) {
+            if let prompt = workspace.folderPrompt { returnFocus = .preview(prompt.plan.mode) }
+        }
+        .onChange(of: workspace.filePreview?.id) {
+            if let preview = workspace.filePreview { returnFocus = .files(preview.side) }
+        }
         .onChange(of: workspace.review?.id) {
             if let review = workspace.review {
                 returnFocus = review.undo == nil ? .preview(review.preview.plan.mode) : .undo
@@ -72,10 +78,13 @@ struct ContentView: View {
                     Picker("Appearance", selection: $theme) {
                         ForEach(AppTheme.allCases, id: \.self) { Text($0.rawValue) }
                     }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 } label: {
                     Label("Appearance", systemImage: "circle.lefthalf.filled")
                 }
                 .help("Appearance")
+                .accessibilityIdentifier("appearance")
 
                 Button { workspace.showingSettings = true } label: {
                     Label("Settings", systemImage: "gearshape")
@@ -85,20 +94,33 @@ struct ContentView: View {
                 .disabled(workspace.locked)
             }
         }
-        .sheet(isPresented: $workspace.showingSettings, onDismiss: { focus = .settings }) { SettingsSheet() }
-        .sheet(item: Binding(get: { workspace.review }, set: { _ in workspace.dismissReview() }),
-               onDismiss: restoreFocus) { review in
-            PreviewSheet(review: review)
-        }
-        .sheet(item: Binding(get: { workspace.deletion }, set: { _ in workspace.dismissDeletion() }),
-               onDismiss: restoreFocus) { deletion in
-            DeleteSheet(request: deletion)
-        }
-        .alert("PairSync", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
-            Button("OK") {}
-        } message: {
-            Text(workspace.error ?? "")
-        }
+    }
+
+    var body: some View {
+        @Bindable var workspace = workspace
+        mainWindow
+            .sheet(isPresented: $workspace.showingSettings, onDismiss: { focus = .settings }) { SettingsSheet() }
+            .sheet(item: Binding(get: { workspace.filePreview }, set: { _ in workspace.dismissFilePreview() }),
+                   onDismiss: restoreFocus) { request in
+                FilePreviewSheet(request: request)
+            }
+            .sheet(item: Binding(get: { workspace.folderPrompt }, set: { _ in workspace.dismissFolderPrompt() }),
+                   onDismiss: restoreFocus) { prompt in
+                FolderPromptView(prompt: prompt)
+            }
+            .sheet(item: Binding(get: { workspace.review }, set: { _ in workspace.dismissReview() }),
+                   onDismiss: restoreFocus) { review in
+                PreviewSheet(review: review)
+            }
+            .sheet(item: Binding(get: { workspace.deletion }, set: { _ in workspace.dismissDeletion() }),
+                   onDismiss: restoreFocus) { deletion in
+                DeleteSheet(request: deletion)
+            }
+            .alert("PairSync", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
+                Button("OK") {}
+            } message: {
+                Text(workspace.error ?? "")
+            }
     }
 
     private func restoreFocus() {
@@ -109,17 +131,13 @@ struct ContentView: View {
     private var statusBar: some View {
         HStack(spacing: 10) {
             if workspace.isWorking {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text(workspace.activity.rawValue).fontWeight(.medium).accessibilityIdentifier("activity")
-                Text(workspace.progress)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                ProgressView().controlSize(.regular).accessibilityHidden(true)
+                ActivityStatus()
             } else {
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary).accessibilityHidden(true)
                 Text(workspace.status).accessibilityIdentifier("status")
+                Spacer()
             }
-            Spacer()
             if workspace.activity.canCancel {
                 Button("Cancel", role: .cancel) { workspace.cancel() }
                     .keyboardShortcut(.cancelAction)
@@ -141,7 +159,41 @@ struct ContentView: View {
         .font(.callout)
         .controlSize(.small)
         .padding(.horizontal, 16)
-        .frame(height: 38)
+        .frame(height: 44)
+    }
+}
+
+private struct ActivityStatus: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        let progress = workspace.progress
+        VStack(spacing: 5) {
+            HStack(spacing: 10) {
+                Text(workspace.activity.rawValue)
+                    .fontWeight(.medium)
+                    .accessibilityIdentifier("activity")
+                Text(progress?.item ?? "")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let progress, progress.total > 0 {
+                    Text(progress.label)
+                        .monospacedDigit()
+                        .accessibilityIdentifier("transfer.bytes")
+                }
+                Text(workspace.started, style: .timer)
+                    .monospacedDigit()
+                    .frame(width: 60, alignment: .trailing)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Elapsed time")
+            }
+            .lineLimit(1)
+            ProgressView(value: progress?.fraction)
+                .progressViewStyle(.linear)
+                .accessibilityLabel(workspace.activity.rawValue)
+        }
     }
 }
 

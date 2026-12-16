@@ -43,10 +43,11 @@ Already using the cask? Quit PairSync, then run `brew update` followed by `brew 
 
 ## Choose what to copy
 
-1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder.
+1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder. Double-click a file to inspect it with **Quick Look**.
 2. Choose **→** or **←**. Check the **Source** and **Destination** labels. Only selections on the source side determine what gets copied.
-3. Click items to select them. **All** selects visible entries. With no selection, the scope is the entire folder's contents, including hidden files. Selecting a folder copies that folder and everything inside it, including hidden files.
-4. Choose **Slurp** or **Force**. Review the hosts, paths, selection and proposed changes. Cancel to leave both folders untouched, or confirm to start the transfer.
+3. Click to check or uncheck an item. **Shift-click** selects a range. **⌘-click** toggles another item and **⇧⌘-click** adds a separate range. **All** selects visible entries. A checked folder includes its hidden contents.
+4. Choose **Slurp** or **Force**. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default. Review the endpoints, sizes and proposed changes before confirming the transfer.
+5. After a verified sync, PairSync clears the source checks. To keep them, enable **Settings → Sync → Keep source items selected after a successful sync**. A cancelled or partial sync leaves them in place.
 
 | Mode | What happens at the destination |
 | --- | --- |
@@ -66,6 +67,7 @@ In the example above, **Force** would remove two files from `Archive/Artwork`. T
   </picture>
 </p>
 
+- **Transfer** shows the combined size of the files rsync expects to write, including those inside folders. The example has nine changes but only five files to write, totaling 6.5 MB. Deletions, unchanged files, metadata and recovery copies are excluded.
 - The list puts **Delete** and **Replace** first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
 - Click the selection count to review the source names. Search and category filters only change the view. Confirming applies the entire preview.
 - By default, rsync compares regular files by size and modification time. Enable **Settings → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
@@ -73,6 +75,16 @@ In the example above, **Force** would remove two files from `Archive/Artwork`. T
 - A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.
 
 PairSync uses rsync archive mode for both transfers and recovery. It copies selected symlinks as links, even when double-clicking them opens a folder. Affected file contents are checked by checksum before automatic undo becomes available. Neither operation captures every macOS ACL, extended attribute, resource fork or hard-link relationship.
+
+## Follow a transfer
+
+The status bar shows the current step and elapsed time. During copying, supported rsync clients report file bytes processed, the reviewed total and a percentage. Compression and reuse of existing data can reduce actual network traffic. Saving recovery files and verifying changes can take time even after the copy reaches 100%.
+
+Scroll up in **Show Log** to pause following. Scroll back to the bottom or turn on **Follow output** to resume. Hover over a shortened line for the full path.
+
+**Settings → Sync → Use sparse files** is on by default. PairSync uses [rsync’s `-S` (`--sparse`) option](https://www.samba.org/ftp/rsync/rsync.1.html) for copies, recovery files and restores. On supported filesystems such as [APFS](https://developer.apple.com/documentation/foundation/about-apple-file-system), long runs of zeros can occupy much less disk space than the displayed file size. The file reads back identically. Keep free space for future writes. Turn this option off for files that deliberately reserve disk space with zeros. Changing it won’t rewrite unchanged files.
+
+For databases and virtual machines, shut down the writer or copy a consistent snapshot or backup. Sparse copying changes how bytes are stored. It cannot coordinate with an active writer.
 
 ## Undo a sync
 
@@ -100,7 +112,9 @@ If a name ending in `.local` fails, check the other Mac’s local hostname under
 
 The remote needs rsync and a POSIX shell with `stat` and `xargs -0`. PairSync looks for Homebrew or MacPorts rsync 3 first, then uses rsync on the remote PATH. Direct remote-to-remote copies are unsupported.
 
-Right-click an item to open, select or remove it. **Move to Trash** applies to individual local items. **Delete Permanently** on an SSH connection removes the remote item and its contents. Each requires confirmation.
+Right-click a file and choose **Quick Look**, or double-click it. Previewing leaves its checkmark alone. Local files open in place. SSH previews use a temporary copy that PairSync removes when you close the preview. Files over 25 MB require your approval before downloading. Quick Look supports regular files and skips symbolic links.
+
+Right-click an item to select or remove it. **Move to Trash** applies to individual local items. **Delete Permanently** on an SSH connection removes the remote item and its contents. Each requires confirmation.
 
 ## Shortcuts
 
@@ -116,7 +130,9 @@ Right-click an item to open, select or remove it. **Move to Trash** applies to i
 | Select all visible items | ⇧⌘A | ⌥⌘A |
 | Deselect all | ⇧⌘N | ⌥⌘N |
 
-Use **↑** and **↓** to move without selecting, **Space** to toggle the current item, **Return** to open a folder and **⌘↑** to go up. **Home** and **End** jump to the first and last items. Each file list takes one Tab stop regardless of its size. With VoiceOver, use the file’s default action to toggle selection and the **Open folder** action to enter a directory.
+Use **↑** and **↓** to move, **Space** to toggle a checkmark and **⌘A** to select all visible items in the focused pane. Use **⇧↑** and **⇧↓** to extend or shrink a range. Hold **⌘** with Shift to keep earlier groups. **Home** and **End** jump to the first and last items.
+
+**Return** opens a folder or previews a file. **⌘Y** opens Quick Look. **⌘↑** goes up a folder. Each file list takes one Tab stop. With VoiceOver, use the default action to toggle selection or choose **Quick Look** or **Open folder**.
 
 Use **⇧⌘.** to toggle hidden files, **⌘,** for Settings, **⌘F** to focus the filter in a preview and **⌥⌘Z** to review Undo Last Sync. **Esc** dismisses a preview or cancels an active transfer. A dismissed preview returns focus to its preview or undo button.
 

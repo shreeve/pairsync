@@ -39,6 +39,38 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(final.changes.isEmpty, "\(final.changes)")
     }
 
+    func testTransferSizeCountsOnlyIncomingFileContentsIncludingNestedChanges() async throws {
+        let (src, dst) = try pair()
+        try createFolder(src.dir + "/folder")
+        try write(src.dir + "/folder/empty")
+        try write(src.dir + "/folder/movie", "0123456789")
+        try write(src.dir + "/updated", "new data")
+        try write(dst.dir + "/updated", "old")
+        try write(src.dir + "/replacement", "yes")
+        try createFolder(dst.dir + "/replacement")
+        try write(dst.dir + "/obsolete", "removed")
+        try FileManager.default.createSymbolicLink(atPath: src.dir + "/link", withDestinationPath: "updated")
+        for name in ["unchanged", "metadata"] {
+            try write(src.dir + "/" + name, "existing")
+            try FileManager.default.copyItem(atPath: src.dir + "/" + name, toPath: dst.dir + "/" + name)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: src.dir + "/metadata")
+        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let preview = try await plan.preview()
+        XCTAssertEqual(preview.transferBytes, 21)
+        XCTAssertEqual(preview.transferFiles, 4)
+        XCTAssertEqual(preview.transferSummary, "21 bytes in 4 files")
+        XCTAssertTrue(preview.changes.contains { $0.path == "metadata" && $0.kind == .metadata })
+        XCTAssertTrue(preview.changes.contains { $0.path == "replacement" && $0.kind == .replace })
+        let verified = try await preview.verifiedCommand()
+        XCTAssertTrue(verified.arguments.contains("--info=progress2"))
+        XCTAssertFalse(plan.command(dryRun: true).arguments.contains("--info=progress2"))
+        try await apply(preview)
+        let finished = try await plan.preview()
+        XCTAssertEqual(finished.transferFiles, 0)
+        XCTAssertEqual(finished.transferBytes, 0)
+    }
+
     func testPreviewSearchMatchesEscapedNamesAndKeepsOrdering() async throws {
         let changes = try [
             FileChange("*deleting  old.txt"),

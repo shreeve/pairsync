@@ -21,7 +21,7 @@ struct FileBrowserPane: View {
             breadcrumbs
             Divider()
             FileList(pane: pane, side: side, focus: focus)
-                .disabled(pane.editingConnection)
+                .disabled(pane.editingConnection || pane.isLoading)
             Divider()
             footer
         }
@@ -65,13 +65,18 @@ struct FileBrowserPane: View {
                     .accessibilityIdentifier(side.identifier("host"))
             }
             Spacer()
-            HStack(spacing: 12) {
+            if pane.isLoading && !pane.visibleItems.isEmpty {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Refreshing folder")
+            }
+            HStack(spacing: 2) {
                 icon("arrow.up", "Enclosing Folder", disabled: pane.path == "/", action: pane.goUp)
                 icon("house", "Home", action: pane.goHome)
                 if pane.remote == nil { icon("folder", "Choose Folder…", action: chooseFolder) }
                 icon("arrow.clockwise", "Refresh", action: pane.refresh)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(PaneButtonStyle())
             .disabled(pane.editingConnection)
             Divider().frame(height: 18)
             Button(pane.remote == nil ? "SSH" : "Disconnect") {
@@ -88,6 +93,7 @@ struct FileBrowserPane: View {
             .accessibilityLabel("\(pane.remote == nil ? "SSH" : "Disconnect"), \(side.rawValue) pane")
             .accessibilityIdentifier(side.identifier("ssh"))
             .controlSize(.small)
+            .buttonStyle(PaneButtonStyle(textButton: true))
             .disabled(pane.isConnecting || otherPane.editingConnection)
         }
         .padding(.horizontal, 14)
@@ -96,6 +102,7 @@ struct FileBrowserPane: View {
 
     private func icon(_ name: String, _ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { Label(title, systemImage: name).labelStyle(.iconOnly) }
+            .accessibilityIdentifier(side.identifier(name))
             .accessibilityLabel("\(title), \(side.rawValue) pane")
             .help(title).disabled(disabled)
     }
@@ -187,21 +194,16 @@ struct FileBrowserPane: View {
                     .help("Show hidden files")
             }
             Spacer()
-            if pane.selectionNeedsReview {
-                Button("Use Entire Folder", action: pane.deselectAll)
-                    .help("The previous selection is no longer visible. Clear it to sync the entire folder.")
-            } else if !pane.selection.isEmpty {
+            if !pane.selection.isEmpty {
                 Text("\(pane.selection.count) selected").fontWeight(.medium)
                     .accessibilityIdentifier(side.identifier("selected"))
             }
             Button("All", action: pane.selectAll)
                 .accessibilityLabel("Select all, \(side.rawValue) pane")
                 .disabled(pane.visibleItems.isEmpty)
-            if !pane.selectionNeedsReview {
-                Button("None", action: pane.deselectAll)
-                    .accessibilityLabel("Deselect all, \(side.rawValue) pane")
-                    .disabled(pane.selection.isEmpty)
-            }
+            Button("None", action: pane.deselectAll)
+                .accessibilityLabel("Deselect all, \(side.rawValue) pane")
+                .disabled(pane.selection.isEmpty)
         }
         .font(.callout)
         .buttonStyle(.borderless)
@@ -209,6 +211,41 @@ struct FileBrowserPane: View {
         .padding(.horizontal, 14)
         .frame(height: 34)
         .disabled(!pane.isReady)
+    }
+}
+
+private struct PaneButtonStyle: ButtonStyle {
+    var textButton = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(label: configuration.label, textButton: textButton, pressed: configuration.isPressed)
+    }
+
+    private struct Chrome: View {
+        let label: ButtonStyleConfiguration.Label
+        let textButton: Bool
+        let pressed: Bool
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var hovered = false
+
+        var body: some View {
+            let active = enabled && (hovered || pressed)
+            label
+                .font(textButton ? .callout.weight(.medium) : .body)
+                .padding(.horizontal, textButton ? 10 : 0)
+                .frame(minWidth: textButton ? 42 : 26, minHeight: 26)
+                .foregroundStyle(active ? Color.accentColor : textButton ? .primary : .secondary)
+                .background {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(active ? Color.accentColor.opacity(pressed ? 0.24 : 0.13) :
+                                Color.primary.opacity(textButton ? 0.075 : 0))
+                }
+                .opacity(enabled ? 1 : 0.4)
+                .contentShape(Rectangle())
+                .onHover { hovered = $0 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: active)
+        }
     }
 }
 

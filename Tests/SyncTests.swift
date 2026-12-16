@@ -9,16 +9,19 @@ final class SyncPlanTests: XCTestCase {
         XCTAssertNil(preview.input)
         XCTAssertEqual(preview.arguments.suffix(2), ["/src/", "/dst/"])
         XCTAssertTrue(preview.arguments.contains("--delete"))
+        XCTAssertTrue(preview.arguments.contains("-S"))
         XCTAssertTrue(preview.arguments.contains("--dry-run"))
         XCTAssertFalse(preview.arguments.contains("--checksum"))
         let transfer = folder.command(dryRun: false, deletionLimit: 4)
         XCTAssertTrue(transfer.arguments.contains("--max-delete=4"))
+        XCTAssertTrue(transfer.arguments.contains("-S"))
         XCTAssertFalse(transfer.arguments.contains("--dry-run"))
 
         let selection = try SyncPlan(from: .init(dir: "/src"), to: .init(dir: "/dst"), mode: .slurp,
                                      scope: .selection(["x", "y z", "new\nline", "#123"]), checksum: true)
         let selected = selection.command(dryRun: true)
         XCTAssertTrue(selected.arguments.contains("--checksum"))
+        XCTAssertTrue(selected.arguments.contains("-S"))
         XCTAssertTrue(selected.arguments.contains("--files-from=-"))
         XCTAssertTrue(selected.arguments.contains("--from0"))
         XCTAssertFalse(selected.arguments.contains("--delete"))
@@ -122,6 +125,33 @@ final class SyncPlanTests: XCTestCase {
 }
 
 extension XCTestCase {
+    /// Distinct data islands, unaligned boundaries and a trailing hole exercise
+    /// both logical length and physical allocation on APFS.
+    func makeSparseFile(_ path: String, length: Int, seed: UInt8) throws -> Data {
+        var expected = Data(count: length)
+        XCTAssertTrue(FileManager.default.createFile(atPath: path, contents: nil))
+        let file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        defer { try? file.close() }
+        for offset in [0, length / 3 + 123, length - 42_800] {
+            let bytes = Data(repeating: seed, count: 4097)
+            expected.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+            try file.seek(toOffset: UInt64(offset))
+            try file.write(contentsOf: bytes)
+        }
+        try file.truncate(atOffset: UInt64(length))
+        return expected
+    }
+
+    func assertSparseCopy(_ path: String, bytes: Data, file: StaticString = #filePath, line: UInt = #line) throws {
+        let url = URL(fileURLWithPath: path)
+        XCTAssertEqual(try Data(contentsOf: url), bytes, file: file, line: line)
+        if try url.resourceValues(forKeys: [.volumeSupportsSparseFilesKey]).volumeSupportsSparseFiles == true {
+            var info = stat()
+            XCTAssertEqual(stat(path, &info), 0, file: file, line: line)
+            XCTAssertLessThan(info.st_blocks * 512, Int64(bytes.count / 8), file: file, line: line)
+        }
+    }
+
     func createFolder(_ path: String) throws {
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     }

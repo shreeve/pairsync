@@ -37,7 +37,7 @@ struct FileChange: Equatable, Sendable {
             guard line.hasPrefix("PS|") else { throw invalid }
             let fields = line.utf8.dropFirst(3).split(separator: 124, maxSplits: 3, omittingEmptySubsequences: false)
                 .map { String(decoding: $0, as: UTF8.self) }
-            guard fields.count == 4, fields[0].count == 11, let length = Int64(fields[1]) else { throw invalid }
+            guard fields.count == 4, fields[0].count == 11, let length = Int64(fields[1]), length >= 0 else { throw invalid }
             flags = fields[0]
             size = length
             modified = fields[2]
@@ -66,21 +66,31 @@ struct SyncPreview: Equatable, Sendable {
     let folders: FolderPair
     let changes: [FileChange]
     let counts: [FileChange.Kind: Int]
+    /// Logical sizes of regular files rsync will write, before compression
+    /// or delta matching. Filters never change this approved total.
+    let transferBytes: Int64
+    let transferFiles: Int
     let sourceVersions: FileVersions
     let destinationVersions: FileVersions
 
     var deletions: Int { counts[.delete, default: 0] }
     var replacements: Int { counts[.replace, default: 0] }
     var hasDestructiveChanges: Bool { deletions + replacements > 0 }
+    var transferSummary: String {
+        let count = transferFiles == 1 ? "1 file" : "\(transferFiles.formatted()) files"
+        return "\(transferBytes.formattedFileSize) in \(count)"
+    }
 
     /// Recheck both identities and the itemized changes. The same paths can point
     /// at different folders between review and confirmation, even without navigation.
     func verifiedCommand(beforeTransfer: (@Sendable () throws -> Void)? = nil) async throws -> Command {
         guard !changes.isEmpty else { throw UserError("There are no changes to apply.") }
+        let reportProgress = transferBytes > 0 ? await RsyncProgress.supported.value : false
         guard try await plan.preview() == self, try await plan.validateFolders() == folders else {
             throw UserError("The folders or proposed changes have changed. Review a new preview before syncing.")
         }
-        return plan.command(dryRun: false, deletionLimit: deletions, folders: folders, beforeTransfer: beforeTransfer)
+        return plan.command(dryRun: false, deletionLimit: deletions, folders: folders,
+                            reportProgress: reportProgress, beforeTransfer: beforeTransfer)
     }
 }
 
@@ -127,11 +137,18 @@ extension SyncPlan {
             })
         }
         var counts: [FileChange.Kind: Int] = [:]
+        var bytes: Int64 = 0, files = 0
         for i in changes.indices {
             if changes[i].kind == .add, existing.contains(changes[i].name) {
                 changes[i].kind = .replace
             }
             counts[changes[i].kind, default: 0] += 1
+            if changes[i].transfersFile {
+                let (total, overflow) = bytes.addingReportingOverflow(changes[i].size)
+                guard !overflow else { throw UserError("The total file size is too large to represent. Choose fewer items.") }
+                bytes = total
+                files += 1
+            }
         }
         if counts[.delete] != nil || counts[.replace] != nil {
             try await source.requireReadable(changes.filter(\.transfersFile).map(\.name))
@@ -144,6 +161,7 @@ extension SyncPlan {
         async let sourceVersions = FileVersions(incoming, at: source)
         async let destinationVersions = FileVersions(outgoing, at: destination)
         return try await SyncPreview(plan: self, folders: folders, changes: ordered, counts: counts,
+                                     transferBytes: bytes, transferFiles: files,
                                      sourceVersions: sourceVersions, destinationVersions: destinationVersions)
     }
 }

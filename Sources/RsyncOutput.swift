@@ -1,5 +1,25 @@
 import Foundation
 
+/// The local client's progress2 byte counter covers all transferred files.
+/// Its percentage can include unchanged files, so use the reviewed total.
+enum RsyncProgress {
+    static let options = ["--info=progress2", "--no-human-readable", "--outbuf=L"]
+
+    // Older local rsync 3 builds can still sync with an indeterminate indicator.
+    static let supported = Task {
+        let probe = Command(rsyncTool, options + ["--version"])
+        return (try? await probe.run().status) == 0
+    }
+
+    static func bytes(in line: String) -> Int64? {
+        let columns = line.split(separator: " ", maxSplits: 3)
+        guard columns.count == 4, columns[1].last == "%", columns[2].hasSuffix("/s"),
+              let percent = Int(columns[1].dropLast()), (0...100).contains(percent),
+              let bytes = Int64(columns[0]), bytes >= 0 else { return nil }
+        return bytes
+    }
+}
+
 /// Decode rsync's octal byte escapes. Never substitute a replacement character
 /// for a path we may subsequently sync or delete.
 func rsyncName(_ text: Substring, legacyDeletion: Bool = false) throws -> String {

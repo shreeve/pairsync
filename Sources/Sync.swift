@@ -43,7 +43,7 @@ enum Activity: String {
     case verifying = "Checking for changes…"
     case transferring = "Syncing…"
     case restoring = "Restoring files…"
-    case finishing = "Checking recovery record…"
+    case finishing = "Verifying synced files…"
     case stopping = "Stopping…"
     case inspecting = "Checking item…"
     case deleting = "Removing item…"
@@ -51,10 +51,40 @@ enum Activity: String {
     var canCancel: Bool { [.previewing, .saving, .verifying, .transferring, .restoring, .finishing].contains(self) }
 }
 
+struct TransferProgress: Equatable {
+    let total: Int64
+    private(set) var completed: Int64?
+    private(set) var item = ""
+
+    init(total: Int64) { self.total = total }
+
+    var fraction: Double? {
+        guard total > 0, let completed else { return nil }
+        return Double(completed) / Double(total)
+    }
+
+    var label: String {
+        guard let completed, let fraction else { return "\(total.formattedFileSize) total" }
+        return "\(completed.formattedFileSize) of \(total.formattedFileSize)  ·  \(Int(fraction * 100))%"
+    }
+
+    mutating func update(bytes: Int64?, item: String?) {
+        if let bytes { completed = min(total, max(completed ?? 0, bytes)) }
+        if let item { self.item = item }
+    }
+}
+
 struct Review: Identifiable {
     let id = UUID()
     let preview: SyncPreview
     let undo: RecoveryPoint?
+    let leftRevision: UUID
+    let rightRevision: UUID
+}
+
+struct FolderPrompt: Identifiable {
+    let id = UUID()
+    let plan: SyncPlan
     let leftRevision: UUID
     let rightRevision: UUID
 }
@@ -71,9 +101,12 @@ final class Workspace {
     let recovery: RecoveryStore
     private(set) var hasUndo: Bool
     private(set) var activity = Activity.idle
+    private(set) var folderPrompt: FolderPrompt?
+    private(set) var filePreview: FilePreview?
     private(set) var review: Review?
     private(set) var deletion: Deletion?
-    private(set) var progress = ""
+    private(set) var progress: TransferProgress?
+    private(set) var started = Date()
     private(set) var status = "Ready"
     private(set) var direction = SyncDirection.leftToRight
     var error: String?
@@ -89,6 +122,12 @@ final class Workspace {
     var checksum: Bool {
         didSet { defaults.set(checksum, forKey: "checksum") }
     }
+    var keepSelection: Bool {
+        didSet { defaults.set(keepSelection, forKey: "keepSelection") }
+    }
+    var sparseFiles: Bool {
+        didSet { defaults.set(sparseFiles, forKey: "sparseFiles") }
+    }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var job: Task<Void, Never>?
@@ -102,12 +141,16 @@ final class Workspace {
         let showHidden = defaults.bool(forKey: "showHidden")
         self.showHidden = showHidden
         checksum = defaults.bool(forKey: "checksum")
+        keepSelection = defaults.bool(forKey: "keepSelection")
+        sparseFiles = defaults.object(forKey: "sparseFiles") as? Bool ?? true
         left = FileBrowserViewModel(path: leftPath, showHidden: showHidden)
         right = FileBrowserViewModel(path: rightPath, showHidden: showHidden)
     }
 
     var isWorking: Bool { activity != .idle }
-    var locked: Bool { isWorking || review != nil || deletion != nil || showingSettings || error != nil }
+    var locked: Bool {
+        isWorking || folderPrompt != nil || filePreview != nil || review != nil || deletion != nil || showingSettings || error != nil
+    }
     var canPreview: Bool { !locked && left.isReady && right.isReady }
     var source: FileBrowserViewModel { direction == .leftToRight ? left : right }
     var destination: FileBrowserViewModel { direction == .leftToRight ? right : left }
@@ -123,24 +166,48 @@ final class Workspace {
         guard canPreview else { return }
         if let requested { direction = requested }
         do {
+            // A missing selection is only a proposal, including after a
+            // refresh or automatic clear. Both shortcuts and buttons come here.
+            let scope = source.selection.isEmpty ? SyncScope.folder : try source.scope()
             let plan = try SyncPlan(from: source.endpoint, to: destination.endpoint, mode: mode,
-                                    scope: source.scope(), direction: direction, checksum: checksum)
-            let leftID = left.revision, rightID = right.revision
-            launch(.previewing) {
-                self.log.append("Preview • \(plan.title)")
-                self.log.append("\(plan.source.label.displayPath) → \(plan.destination.label.displayPath)")
-                let preview = try await self.recovery.preview(plan)
-                try Task.checkCancellation()
-                try self.requireCurrent(leftID, rightID)
-                self.review = Review(preview: preview, undo: nil, leftRevision: leftID, rightRevision: rightID)
-                self.status = "Preview complete • No changes made"
-                let summary = FileChange.Kind.allCases.compactMap { kind in
-                    preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
-                }
-                self.log.append(([self.status] + summary).joined(separator: " • "))
+                                    scope: scope, direction: direction, checksum: checksum, sparseFiles: sparseFiles)
+            if scope == .folder {
+                folderPrompt = FolderPrompt(plan: plan, leftRevision: left.revision, rightRevision: right.revision)
+            } else {
+                prepareReview(plan)
             }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    func dismissFolderPrompt() { folderPrompt = nil }
+
+    func confirmFolder(_ prompt: FolderPrompt) {
+        guard folderPrompt?.id == prompt.id else { return }
+        folderPrompt = nil
+        guard canPreview, prompt.leftRevision == left.revision, prompt.rightRevision == right.revision,
+              source.selection.isEmpty, prompt.plan.checksum == checksum, prompt.plan.sparseFiles == sparseFiles else {
+            error = "The folders or settings changed. Review the transfer again."
+            return
+        }
+        prepareReview(prompt.plan)
+    }
+
+    private func prepareReview(_ plan: SyncPlan) {
+        let leftID = left.revision, rightID = right.revision
+        launch(.previewing) {
+            self.log.append("Preview • \(plan.title)")
+            self.log.append("\(plan.source.label.displayPath) → \(plan.destination.label.displayPath)")
+            let preview = try await self.recovery.preview(plan)
+            try Task.checkCancellation()
+            try self.requireCurrent(leftID, rightID)
+            self.review = Review(preview: preview, undo: nil, leftRevision: leftID, rightRevision: rightID)
+            self.status = "Preview complete • No changes made"
+            let summary = FileChange.Kind.allCases.compactMap { kind in
+                preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
+            }
+            self.log.append(([self.status] + summary + [preview.transferSummary]).joined(separator: " • "))
         }
     }
 
@@ -150,7 +217,7 @@ final class Workspace {
         let connections = [left.remote, right.remote].compactMap { $0 }
         launch(.previewing) {
             defer { self.hasUndo = self.recovery.hasLatest }
-            let (point, preview) = try await self.recovery.undoPreview(using: connections)
+            let (point, preview) = try await self.recovery.undoPreview(using: connections, sparseFiles: self.sparseFiles)
             try Task.checkCancellation()
             try self.requireCurrent(leftID, rightID, undo: true)
             self.review = Review(preview: preview, undo: point, leftRevision: leftID, rightRevision: rightID)
@@ -186,6 +253,7 @@ final class Workspace {
             try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
             try Task.checkCancellation()
             self.activity = undo == nil ? .transferring : .restoring
+            self.progress = TransferProgress(total: preview.transferBytes)
             self.log.isVisible = true
             self.log.append(preview.plan.title)
             self.log.append("$ " + command.display)
@@ -198,18 +266,29 @@ final class Workspace {
             let replacements = Set(preview.changes.filter { $0.kind == .replace }.map(\.path))
             self.transferStarted = true
             let result = try await command.run { lines, isError in
-                let messages = isError ? lines : lines.map { line in
+                var bytes: Int64?
+                let messages = isError ? lines : lines.compactMap { line -> String? in
+                    if !line.hasPrefix("PS|"), let value = RsyncProgress.bytes(in: line) {
+                        bytes = max(value, bytes ?? 0)
+                        return nil
+                    }
                     guard let change = try? FileChange(line[...]) else { return line }
                     let kind = change.kind == .add && replacements.contains(change.path) ? .replace : change.kind
                     return "\(kind.rawValue)  \(change.displayPath)"
                 }
-                await self.receive(messages, isError: isError)
+                await self.receive(messages, isError: isError, bytes: bytes)
             }
+            self.progress = nil
             switch result.status {
             case 0:
                 self.activity = .finishing
                 do {
                     try await transfer.finish()
+                    if undo == nil, !self.keepSelection, !Task.isCancelled,
+                       case .selection = preview.plan.scope,
+                       self.source.revision == (preview.plan.direction == .leftToRight ? approved.leftRevision : approved.rightRevision) {
+                        self.source.clearAfterSync()
+                    }
                     self.status = undo == nil ? "Sync completed" : "Last sync undone"
                     self.log.append("✓ \(self.status)")
                 } catch {
@@ -233,10 +312,18 @@ final class Workspace {
         }
     }
 
-    private func receive(_ lines: [String], isError: Bool) {
-        log.append(lines, isError: isError)
-        if !isError, let last = lines.last { progress = last }
+    private func receive(_ lines: [String], isError: Bool, bytes: Int64?) {
+        if !lines.isEmpty { log.append(lines, isError: isError) }
+        if !isError { progress?.update(bytes: bytes, item: lines.last) }
     }
+
+    func previewFile(_ item: FileItem, on side: Side) {
+        let pane = browser(side)
+        guard !locked, pane.isReady, !item.isDirectory, pane.visibleItems.contains(item) else { return }
+        filePreview = FilePreview(item: item, side: side, endpoint: pane.endpoint, sparseFiles: sparseFiles)
+    }
+
+    func dismissFilePreview() { filePreview = nil }
 
     func requestDeletion(_ item: FileItem, on side: Side) {
         let pane = browser(side)
@@ -267,10 +354,11 @@ final class Workspace {
 
     private func launch(_ activity: Activity, operation: @escaping @MainActor () async throws -> Void) {
         self.activity = activity
-        progress = ""
+        started = Date()
         transferStarted = false
         job = Task {
             defer {
+                self.progress = nil
                 self.activity = .idle
                 job = nil
             }

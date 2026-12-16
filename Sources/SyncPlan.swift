@@ -62,9 +62,10 @@ struct SyncPlan: Equatable, Sendable {
     let direction: SyncDirection
     let scope: SyncScope
     let checksum: Bool
+    let sparseFiles: Bool
 
     init(from source: SyncEndpoint, to destination: SyncEndpoint, mode: SyncMode, scope: SyncScope,
-         direction: SyncDirection = .leftToRight, checksum: Bool = false) throws {
+         direction: SyncDirection = .leftToRight, checksum: Bool = false, sparseFiles: Bool = true) throws {
         guard source.host == nil || destination.host == nil else {
             throw UserError("rsync can't copy between two remote hosts. Switch one pane to a local folder.")
         }
@@ -91,6 +92,7 @@ struct SyncPlan: Equatable, Sendable {
         self.direction = direction
         self.scope = scope
         self.checksum = checksum
+        self.sparseFiles = sparseFiles
     }
 
     var isUndo: Bool {
@@ -102,16 +104,18 @@ struct SyncPlan: Equatable, Sendable {
 
     /// The preview and transfer use the same manifest, comparison and deletion scope.
     func command(dryRun: Bool, deletionLimit: Int = 0, folders: FolderPair? = nil,
+                 reportProgress: Bool = false,
                  beforeTransfer: (@Sendable () throws -> Void)? = nil) -> Command {
-        // --info would be propagated to older receivers that do not support it.
         var args = mode.rsyncFlags + ["--itemize-changes", "--out-format=PS|%i|%l|%M|%n"]
         if checksum { args.append("--checksum") }
+        if sparseFiles { args.append("-S") }
         if dryRun {
             // -ii also reports unchanged entries. One can collide with a new
             // or deleted entry when the two volumes have different case rules.
             args += ["--dry-run", "--itemize-changes"]
-        } else if mode == .force {
-            args.append("--max-delete=\(deletionLimit)")
+        } else {
+            if reportProgress { args += RsyncProgress.options }
+            if mode == .force { args.append("--max-delete=\(deletionLimit)") }
         }
         let remote = source.host != nil ? source : destination
         if let host = remote.host { args += host.rsyncOptions(in: remote.dir, matching: folders?.remoteID) }

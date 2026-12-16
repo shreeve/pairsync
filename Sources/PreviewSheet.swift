@@ -38,6 +38,15 @@ struct PreviewSheet: View {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 endpoint("From", plan.source)
                 endpoint("To", plan.destination)
+                if !preview.changes.isEmpty {
+                    GridRow {
+                        Text(plan.isUndo ? "Restore" : "Transfer").foregroundStyle(.secondary)
+                        Text(preview.transferSummary)
+                            .font(.headline.monospacedDigit())
+                            .accessibilityIdentifier("review.size")
+                            .help("\(preview.transferBytes.formatted()) bytes of file contents. Sparse files may use less disk space. Compression and reuse of existing data can reduce network traffic. Excludes recovery copies.")
+                    }
+                }
             }
             .textSelection(.enabled)
 
@@ -98,7 +107,7 @@ struct PreviewSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 730, height: 570)
+        .frame(width: 730, height: 594)
         .task {
             if !preview.changes.isEmpty { searching = true }
             // Let keyboard focus settle before introducing the review to VoiceOver.
@@ -146,7 +155,7 @@ struct PreviewSheet: View {
             preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
         }
         if counts.isEmpty { return "\(title). No changes needed." }
-        return "\(title). \(plan.scope.label). \(counts.joined(separator: ", ")). \(risk)"
+        return "\(title). \(plan.scope.label). \(preview.transferSummary). \(counts.joined(separator: ", ")). \(risk)"
     }
 
     private var actionTitle: String {
@@ -221,7 +230,7 @@ struct PreviewSheet: View {
                     Spacer()
                     if change.isLink {
                         Text("Link").foregroundStyle(.secondary)
-                    } else if !change.isDirectory && change.kind != .delete {
+                    } else if change.transfersFile {
                         Text(change.size.formattedFileSize)
                             .foregroundStyle(.secondary)
                     }

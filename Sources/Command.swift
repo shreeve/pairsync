@@ -165,8 +165,10 @@ struct Command: Sendable {
             }
             if chunk.isEmpty { break }
             pending.append(chunk)
-            guard let stream, let end = pending.lastIndex(of: 10) else { continue }
-            let lines = pending[..<end].split(separator: 10).map { String(decoding: $0, as: UTF8.self) }
+            // rsync redraws a single line with carriage returns during a large
+            // file. Captured commands must still return the original bytes.
+            guard let stream, let end = pending.lastIndex(where: { $0 == 10 || $0 == 13 }) else { continue }
+            let lines = pending[..<end].split { $0 == 10 || $0 == 13 }.map { String(decoding: $0, as: UTF8.self) }
             pending.removeSubrange(...end)
             if !lines.isEmpty { await stream(lines, isError) }
         }

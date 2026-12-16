@@ -3,6 +3,64 @@ import XCTest
 
 @MainActor
 final class CommandTests: XCTestCase {
+    func testProgressUsesByteCountsInsteadOfRsyncPercent() throws {
+        var progress = TransferProgress(total: 15_000_000_000)
+        XCTAssertNil(progress.fraction)
+        let value = RsyncProgress.bytes(in: "  7500000000  24%   500.00MB/s   0:00:15")
+        progress.update(bytes: value, item: "Movie.mov")
+        XCTAssertEqual(progress.fraction, 0.5)
+        XCTAssertTrue(progress.label.contains("50%"))
+        progress.update(bytes: 0, item: nil)
+        XCTAssertEqual(progress.completed, 7_500_000_000)
+        XCTAssertEqual(progress.item, "Movie.mov")
+        progress.update(bytes: 15_000_000_100, item: nil)
+        XCTAssertEqual(progress.fraction, 1)
+        XCTAssertNil(TransferProgress(total: 0).fraction)
+        XCTAssertNil(RsyncProgress.bytes(in: "PS|>f+++++++++|10|time|999 50% movie.mp4"))
+        XCTAssertNil(RsyncProgress.bytes(in: "15  120%  30.00MB/s   0:00:00"))
+        XCTAssertNil(RsyncProgress.bytes(in: "15  50%  report.txt"))
+        XCTAssertNil(RsyncProgress.bytes(in: "-1  20%  30.00MB/s   0:00:00"))
+    }
+
+    func testLiveBytesArriveDuringOneLargeFile() async throws {
+        try requireTools()
+        let root = try temporaryDirectory()
+        let source = root + "/movie.bin", target = root + "/destination.bin"
+        let payload = Data(repeating: 0x3a, count: 2_800_000)
+        try payload.write(to: URL(fileURLWithPath: source))
+        let command = Command(rsyncTool, RsyncProgress.options + ["--bwlimit=1000", source, target])
+        let log = TransferLog()
+        let task = Task {
+            try await command.run { lines, error in
+                await log.append(lines, isError: error)
+            }
+        }
+        defer { task.cancel() }
+        try await waitFor {
+            log.entries.contains { entry in
+                guard let bytes = RsyncProgress.bytes(in: entry.message) else { return false }
+                return bytes > 0 && bytes < payload.count
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target))
+        let result = try await task.value
+        XCTAssertEqual(result.status, 0, result.err)
+        XCTAssertEqual(log.entries.compactMap { RsyncProgress.bytes(in: $0.message) }.last, Int64(payload.count))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: target)), payload)
+    }
+
+    func testStreamingCarriageReturnsKeepProgressSeparateFromFileNames() async throws {
+        let script = #"printf 'folder\n\r  400  40%%\r  900  90%%\r\ncaf\303\251\n'"#
+        let command = Command("/bin/sh", ["-c", script])
+        let captured = try await command.run()
+        XCTAssertEqual(captured.out, "folder\n\r  400  40%\r  900  90%\r\ncafé\n")
+        let log = TransferLog()
+        _ = try await command.run { lines, isError in
+            await log.append(lines, isError: isError)
+        }
+        XCTAssertEqual(log.entries.map(\.message), ["folder", "  400  40%", "  900  90%", "café"])
+    }
+
     func testBothPipesAndUnterminatedUTF8() async throws {
         let script = #"""
         i=0

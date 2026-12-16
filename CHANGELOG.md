@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.2 · December 16, 2026
+
+### Select and inspect files
+
+- Checkmarks respond on the first click. Shift-click or use Shift with the arrow keys to select a range. Hold Command with Shift to add a range to earlier groups. ⌘A selects all visible items in the focused pane.
+- Double-click a file, right-click and choose **Quick Look**, or press ⌘Y. Return previews a file or opens a folder. These previews leave your checks alone. PairSync downloads SSH previews to a private temporary folder and asks before downloading more than 25 MB.
+- The navigation and SSH buttons highlight on hover. The Appearance menu offers System, Light and Dark directly. The new Relay icon appears in the Dock and Finder.
+
+### Sync with clearer feedback
+
+- A verified sync clears source checks by default. Turn on **Keep source items selected after a successful sync** in Settings to keep them. When nothing is selected, PairSync asks before previewing the entire folder, including hidden items. Cancel is the default.
+- Reviews show total file size and file count, even when filtering. The status bar shows the current step, elapsed time and live byte progress when supported. A busy log batches updates and keeps your place while you read older entries.
+- **Use sparse files** is on by default for sync, recovery and Undo. On supported filesystems, rsync’s `-S` option can save substantial disk space for databases and disk images. Turn it off in Settings if you rely on preallocated zeros.
+
 ## 0.8.1 · December 15, 2026
 
 The first public release since 0.6.1 includes the previews and recovery features developed in 0.7.0 and 0.8.0. It requires **macOS 27 or later on Apple silicon**. The [Homebrew cask](https://github.com/shreeve/homebrew-tap/blob/main/Casks/pairsync.rb) installs rsync 3. The [direct download](https://github.com/shreeve/pairsync/releases/tag/v0.8.1) includes the signed, notarized disk image and a separate SHA-256 checksum.

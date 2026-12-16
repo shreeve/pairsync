@@ -30,6 +30,8 @@ extension AXUIElement {
 
     var id: String { attribute(kAXIdentifierAttribute) as? String ?? "" }
     var help: String { attribute(kAXHelpAttribute) as? String ?? "" }
+    var children: [AXUIElement] { attribute(kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+    var role: String { attribute(kAXRoleAttribute) as? String ?? "" }
     var text: String {
         [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap {
             attribute($0) as? String
@@ -42,10 +44,15 @@ extension AXUIElement {
         // Do not ask SwiftUI to materialize thousands of offscreen rows.
         if identifier == "review.changes" || identifier == "log.entries" { return nil }
         if identifier.hasSuffix(".files") && !name.hasPrefix(identifier.dropLast(5) + "item.") { return nil }
-        for child in attribute(kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+        for child in children {
             if let result = child.find(name) { return result }
         }
         return nil
+    }
+
+    func containsPreviewText(_ expected: String) -> Bool {
+        if role == kAXTextAreaRole { return text.contains(expected) }
+        return children.contains { $0.containsPreviewText(expected) }
     }
 
     func press() throws {
@@ -162,16 +169,16 @@ struct Peer {
     func create() throws -> String {
         try require(!name.isEmpty && !name.hasPrefix("-") &&
                     name.allSatisfy { $0.isLetter || $0.isNumber || "._-+%@".contains($0) }, "Invalid test peer")
-        let path = try run("umask 077 && mkdir \(folder) && cd \(folder) && printf added > Add && printf updated > Report && pwd")
+        let path = try run("umask 077 && mkdir \(folder) && cd \(folder) && printf added > Add.txt && printf updated > Report && pwd")
         return String(path.dropLast())
     }
 
     func verify() throws {
-        _ = try run("cd \(folder) && test \"$(cat Add)\" = added && test \"$(cat Report)\" = updated")
+        _ = try run("cd \(folder) && test \"$(cat Add.txt)\" = added && test \"$(cat Report)\" = updated")
     }
 
     func clean() throws {
-        _ = try run("unlink \(folder)/Add && unlink \(folder)/Report && rmdir \(folder)")
+        _ = try run("unlink \(folder)/Add.txt && unlink \(folder)/Report && rmdir \(folder)")
     }
 }
 
@@ -184,7 +191,7 @@ struct Fixture {
     var target: URL { home.appendingPathComponent("2-Output") }
     var before: [String: String] { large ? [".hidden": "keep"] : ["Report": "old", "Trash": "obsolete"] }
     var incoming: [String: String] {
-        if !large { return ["Add": "added", "Report": "updated"] }
+        if !large { return ["Add.txt": "added", "Report": "updated"] }
         return Dictionary(uniqueKeysWithValues: (0..<10_000).map {
             (String(format: "Source %05d.txt", $0), "Row \($0)\n")
         })
@@ -223,6 +230,18 @@ struct Fixture {
             }
         }
         try require(ui.main?.find("undo") == nil, "Recovery is not isolated")
+        if !large {
+            try ui.measure("System, Light and Dark on the first menu") {
+                let menu = try ui.element("appearance")
+                try menu.press()
+                try wait("direct appearance choices") {
+                    let choices = menu.children.first { $0.role == kAXMenuRole }?.children
+                        .filter { $0.role == kAXMenuItemRole && !$0.text.isEmpty }
+                    return choices?.map(\.text) == ["System", "Light", "Dark"]
+                }
+                try ui.key(kVK_Escape)
+            }
+        }
         try ui.measure("SSH field, invalid address and Escape") {
             // Exercise validation without relying on the network's DNS behavior.
             try ui.submitHost("a host with spaces")
@@ -251,6 +270,26 @@ struct Fixture {
         _ = try ui.element("left.selected", containing: "1 selected")
         try ui.key(kVK_Space)
         try wait("clearing the selection") { ui.main?.find("left.selected") == nil }
+        if !large {
+            try ui.measure("Quick Look and range selection") {
+                try ui.key(kVK_ANSI_Y, .maskCommand)
+                _ = try ui.element("quicklook.name", containing: "Add.txt")
+                _ = try ui.element("quicklook.close", containing: "Done")
+                try wait("the file contents in Quick Look") {
+                    ui.main?.children.first(where: { $0.role == kAXSheetRole })?.containsPreviewText("added") == true
+                }
+                try ui.key(kVK_Escape, focus: "left.files")
+                try require(ui.main?.find("left.selected") == nil, "Quick Look selected a file")
+                try ui.key(kVK_DownArrow, .maskShift)
+                _ = try ui.element("left.selected", containing: "2 selected")
+                try ui.key(kVK_UpArrow, .maskShift)
+                _ = try ui.element("left.selected", containing: "1 selected")
+                try ui.key(kVK_ANSI_A, .maskCommand)
+                _ = try ui.element("left.selected", containing: "2 selected")
+                try ui.key(kVK_ANSI_N, commandShift)
+                try wait("clearing the range") { ui.main?.find("left.selected") == nil }
+            }
+        }
         if large {
             try ui.measure("Jump to last and first rows and select both") {
                 try ui.key(kVK_End)
@@ -274,11 +313,34 @@ struct Fixture {
             _ = try ui.element("right.pane", containing: "source")
             try ui.element("arrow.right").press()
             _ = try ui.element("directionLabel", containing: "Left to right")
+
+            try ui.measure("Whole-folder prompt and safe default") {
+                try ui.key(kVK_ANSI_S, commandShift)
+                _ = try ui.element("folder.title", containing: "entire folder")
+                try require(ui.main?.find("review.filter") == nil, "The prompt was bypassed")
+                try ui.key(kVK_Return, focus: "preview.Slurp")
+                try require(ui.main?.find("review.filter") == nil, "Return confirmed the entire folder")
+                try ui.key(kVK_ANSI_F, commandOption)
+                try require(try ui.element("folder.from").help == to && ui.element("folder.to").help == from,
+                            "The prompt swapped the reverse endpoints")
+                try ui.key(kVK_Escape, focus: "preview.Force")
+                try check(target, before)
+            }
         }
 
+        let totalBytes = files.values.reduce(Int64(0)) { $0 + Int64($1.utf8.count) }
+        let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
         func review() throws {
-            try ui.key(kVK_ANSI_F, commandShift, focus: "review.filter")
+            try ui.key(kVK_ANSI_F, commandShift)
+            if !large {
+                _ = try ui.element("folder.warning", containing: "bypassing the Trash")
+                try require(try ui.element("folder.from").help == from && ui.element("folder.to").help == to,
+                            "Refusing to preview unexpected endpoints")
+                try ui.element("folder.preview").press()
+            }
+            try wait("focus on review.filter", seconds: 30) { ui.focus == "review.filter" }
             let title = try ui.element("review.title", containing: "Left to right")
+            _ = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
             try require(try ui.element("review.from").help == from && ui.element("review.to").help == to,
                         "Refusing to confirm unexpected endpoints")
             if !large {
@@ -313,6 +375,7 @@ struct Fixture {
             }
             _ = try ui.element("review.matches", containing: "1 shown")
             _ = try ui.element("review.scopeNotice", containing: "changes will apply")
+            _ = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
         }
         try ui.key(kVK_Escape, focus: "preview.Force")
         try check(source, files)
@@ -327,6 +390,7 @@ struct Fixture {
             _ = try ui.element("status", containing: "Sync completed", seconds: 180)
             _ = try ui.element("toggleLog", containing: "Hide Log")
             _ = try ui.element("undo")
+            try require(ui.main?.find("left.selected") == nil, "Successful sync left source items checked")
         }
         try check(target, large ? files.merging(before) { _, old in old } : files)
         if !large {
@@ -377,9 +441,13 @@ func run() async throws {
         }
         if let launched, !stopped() {
             let window = Window(process: launched, app: AXUIElementCreateApplication(launched.processIdentifier))
-            if let cancel = window.main?.find("review.cancel") {
-                try? cancel.press()
-                try? wait("dismissing the review", seconds: 2) { window.main?.find("review.cancel") == nil }
+            // A modal sheet can defer Quit. Never leave a preview or a
+            // download open on the desktop if a window assertion fails.
+            for id in ["quicklook.close", "folder.cancel", "review.cancel", "cancelTransfer"] {
+                if let cancel = window.main?.find(id) {
+                    try? cancel.press()
+                    try? wait("dismissing \(id)", seconds: 3) { window.main?.find(id) == nil }
+                }
             }
             launched.terminate()
             try? wait("test app to quit", seconds: 5, until: stopped)
