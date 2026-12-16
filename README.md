@@ -89,11 +89,20 @@ In the example above, **Mirror** would remove two files from `Archive/Artwork`. 
 - PairSync rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
 - A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.
 
-PairSync uses rsync archive mode for both transfers and recovery. It copies selected symlinks as links, even when double-clicking them opens a folder. Affected file contents are checked by checksum before automatic undo becomes available. Neither operation captures every macOS ACL, extended attribute, resource fork or hard-link relationship.
+PairSync uses rsync archive mode for ordinary copies and recovery. It copies selected symlinks as links, even when double-clicking them opens a folder. Affected file contents are checked by checksum before automatic undo becomes available. Neither operation captures every macOS ACL, extended attribute, resource fork or hard-link relationship.
+
+## How PairSync chooses a transfer
+
+On an **Update** over SSH, PairSync can use up to four encrypted SFTP connections for each new regular file of at least 256 MiB. Both Macs need rsync 3 and compatible system Ruby. The destination must be on the same volume as its private temporary storage. Turn off **Settings → Sync → Accelerate large additions over SSH** to use rsync alone.
+
+- A matching file usually needs no content transfer. An existing file that changed stays with rsync so it can reuse matching blocks. Saving an older remote version for Undo can still involve copying that version to this Mac.
+- Sparse files, files whose samples compress well, symlinks, type replacements, Mirror, Undo and local copies stay with rsync. A mixed Update can use both methods.
+- PairSync stages new files privately, rechecks the approved changes, then creates each new file only if its name is still free. If SFTP is unavailable before publication, PairSync cleans up and rechecks the preview before falling back to rsync. Once publication starts, errors stop the sync. Check the log for partial changes.
+- The final checksum check covers both methods. The result has one Undo record. After an interruption, the next eligible accelerated sync to the same destination Mac can clean up leftover staging files.
 
 ## Follow a transfer
 
-The status bar shows the current step and elapsed time. During copying, supported rsync clients report file bytes processed, the reviewed total and a percentage. Compression and reuse of existing data can reduce actual network traffic. Saving recovery files and verifying changes can take time even after the copy reaches 100%.
+The status bar shows the current step and elapsed time. During staging you can see the average rate. The byte counter combines staged files with progress from supported rsync clients. Compression and reuse of existing data can reduce actual network traffic. Saving recovery files and verifying changes can take time even after the copy reaches 100%.
 
 Scroll up in **Show Log** to pause following. Scroll back to the bottom or turn on **Follow output** to resume. Hover over a shortened line for the full path.
 
@@ -106,6 +115,8 @@ For databases and virtual machines, shut down the writer or copy a consistent sn
 Choose **Sync → Undo Last Sync…** or click **Undo Last Sync…** in the status bar. Review the original destination and the proposed restore, then click **Undo Sync**. PairSync restores displaced files and removes the additions from that sync. It leaves unrelated paths alone. The review also works after restarting the app or navigating elsewhere. If the original destination was remote, connect either pane to the same SSH name first.
 
 Before a sync or undo, PairSync saves the previous versions in a dated folder under `~/Library/Application Support/PairSync/Recovery/`. **The copies live on this Mac**, including copies from remote destinations. Allow space for the affected files and time to transfer and verify them. A failed backup stops the sync. Use a narrower selection if the sync would include the recovery folder itself.
+
+With sparse files enabled, PairSync can speed up backups of large files at the top level of a local destination. When the recovery folder is on the same APFS volume, PairSync can clone those files into the archive. Each copy stays independent as the original changes. PairSync still verifies the saved contents by checksum.
 
 Only the most recent successfully verified sync has automatic undo. PairSync checks for later edits, recreated files, changed access permissions and moved folders. It stops if it cannot verify that restoration is safe. Cancelled and partial transfers can leave some changes in place.
 
@@ -126,6 +137,8 @@ Click **SSH**, enter `user@host` or a `~/.ssh/config` alias, then press Return. 
 If a name ending in `.local` fails, check the other Mac’s local hostname under **System Settings → General → Sharing**. A hostname can have a numeric suffix. For an unfamiliar host, confirm its fingerprint with the owner before trusting it. If the identity has changed, stop and investigate. **Details** shows the original message from SSH.
 
 The remote needs rsync and a POSIX shell with `stat` and `xargs -0`. PairSync looks for Homebrew or MacPorts rsync 3 first, then uses rsync on the remote PATH. Direct remote-to-remote copies are unsupported.
+
+On Macs with a compatible system Ruby, PairSync uses it over SSH to list folders and check groups of files faster. No extra installation is needed. Other hosts use the standard rsync listing and `stat` checks. All hosts use rsync for planning, changed files and checksum verification.
 
 Right-click a file and choose **Quick Look**, or double-click it. Previewing leaves its checkmark alone. Local files open in place. SSH previews use a temporary copy that PairSync removes when you close the preview. Files over 25 MB require your approval before downloading. Quick Look supports regular files and skips symbolic links.
 

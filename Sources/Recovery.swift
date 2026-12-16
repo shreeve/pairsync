@@ -182,6 +182,7 @@ struct RecoveryStore: Sendable {
                                     checksum: true, sparseFiles: preview.plan.sparseFiles)
             let folders = try await copy.validateFolders()
             guard try folders.id(for: target, source: true) == expected else { throw Self.changed }
+            try seedArchive(preview, in: saved, matching: folders)
             _ = try await copy.command(dryRun: false, folders: folders).run().output()
             let verification = try await copy.preview()
             guard verification.folders == folders, verification.changes.isEmpty else {
@@ -195,6 +196,40 @@ struct RecoveryStore: Sendable {
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
+        }
+    }
+
+    /// Seed large local backups with independent copy-on-write files. The same
+    /// checksum copy and separate verification still run, including on volumes
+    /// without cloning. Never clone a directory or traverse a nested link.
+    private func seedArchive(_ preview: SyncPreview, in saved: SyncEndpoint, matching folders: FolderPair) throws {
+        guard preview.plan.destination.host == nil, preview.plan.sparseFiles,
+              case .local(let versions, _) = preview.destinationVersions,
+              let expected = folders.source, let backup = folders.destination,
+              expected.device == backup.device else { return }
+        let names = preview.paths.before
+        // Folder reviews also have a leading version for ".".
+        let entries = zip(names, versions.suffix(names.count))
+        let candidates = entries.filter { $1.size >= 8 << 20 && $0.isItemName }
+        guard !candidates.isEmpty else { return }
+        let source = open(preview.plan.destination.dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard source >= 0 else { return }
+        defer { close(source) }
+        var info = stat()
+        guard fstat(source, &info) == 0, info.st_dev == expected.device, info.st_ino == expected.inode else { return }
+        let archive = open(saved.dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard archive >= 0 else { return }
+        defer { close(archive) }
+        guard fstat(archive, &info) == 0, info.st_dev == backup.device, info.st_ino == backup.inode else { return }
+        for (name, version) in candidates {
+            try Task.checkCancellation()
+            guard fstatat(source, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
+            let file = openat(source, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard file >= 0 else { continue }
+            defer { close(file) }
+            guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_flags == 0,
+                  info.st_dev == version.id.device, info.st_ino == version.id.inode else { continue }
+            _ = fclonefileat(file, archive, name, 0)
         }
     }
 
@@ -215,12 +250,25 @@ struct RecoveryStore: Sendable {
         let saved: RecoveryPoint
         let undo: RecoveryPoint?
 
-        func verifiedCommand() async throws -> Command {
+        // Only a process holding the recovery lock may retire a previous
+        // staging directory. Keep separate journals for disconnected peers.
+        var stageJournal: URL {
+            let peer = preview.plan.destination.host?.name ?? ""
+            let hash = SHA256.hash(data: Data(peer.utf8)).map { String(format: "%02x", $0) }.joined()
+            return store.root.appending(path: ".stage-" + hash)
+        }
+
+        func beginTransfer() throws {
+            try preview.folders.checkLocalFolders(of: preview.plan)
+            try withExtendedLifetime(lock) { try store.begin(undoing: undo) }
+        }
+
+        func verifiedCommand(excluding staged: Set<String> = []) async throws -> Command {
             if let undo { try await store.verifyUndo(undo, at: preview.plan.destination) }
             try await store.verifyArchive(saved)
             // A capture can take time. Check the affected entries last.
-            return try await preview.verifiedCommand {
-                try withExtendedLifetime(lock) { try store.begin(undoing: undo) }
+            return try await preview.verifiedCommand(excluding: staged) {
+                if staged.isEmpty { try beginTransfer() }
             }
         }
 
@@ -320,7 +368,7 @@ struct RecoveryStore: Sendable {
     }
 }
 
-private extension FolderPair {
+extension FolderPair {
     func id(for endpoint: SyncEndpoint, source isSource: Bool) throws -> String {
         if endpoint.host != nil, let remoteID { return remoteID }
         guard let local = isSource ? source : destination else { throw RecoveryStore.invalid }

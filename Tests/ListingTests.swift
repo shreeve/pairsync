@@ -3,6 +3,20 @@ import XCTest
 
 @MainActor
 final class ListingTests: XCTestCase {
+    func testBatchListingRequiresCompleteUnambiguousRecords() throws {
+        let one = "f 5000000000 100\0 line\nbreak\0"
+        let items = try RemoteHost.parseBatchListing(one + "d 0 200\0.hidden\0" + "2", in: "/")
+        XCTAssertEqual(items.map(\.path), ["/.hidden", "/ line\nbreak"])
+        XCTAssertTrue(items[0].isHidden && items[0].isDirectory)
+        XCTAssertEqual(items[1].modified, Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(items[1].size, 5_000_000_000)
+        XCTAssertTrue(try RemoteHost.parseBatchListing("0", in: "/").isEmpty)
+        for invalid in ["", one, one + "2", one + one + "2", "f 1 0\0../x\0" + "1",
+                        "d -1 0\0a\0" + "1", "x 0 0\0a\0" + "1", "f 1 0\0a\0d 2 1\0b"] {
+            XCTAssertThrowsError(try RemoteHost.parseBatchListing(invalid, in: "/"))
+        }
+    }
+
     func testParsesRsyncListing() throws {
         let output = """
         drwxr-xr-x         416 2026/09/24 17:39:18 .

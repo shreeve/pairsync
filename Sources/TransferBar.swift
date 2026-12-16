@@ -21,7 +21,9 @@ struct TransferBar: View {
 
     private var title: String {
         switch activity {
-        case .transferring: "Copying to \(target)"
+        case .transferring:
+            if let rate = workspace.progress?.stagingRate { "Staging for \(target)  ·  \(rate)" }
+            else { "Copying to \(target)" }
         case .restoring: "Restoring \(target)"
         case .finishing: "Verifying changes"
         default: activity.rawValue

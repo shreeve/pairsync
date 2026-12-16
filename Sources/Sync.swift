@@ -55,6 +55,17 @@ struct TransferProgress: Equatable {
     let total: Int64
     private(set) var completed: Int64?
     private(set) var item = ""
+    private var stagingStart: ContinuousClock.Instant?
+    private(set) var stagingRate: String?
+
+    mutating func stage(bytes: Int64, name: String, now: ContinuousClock.Instant = .now) {
+        update(bytes: bytes, item: name)
+        guard let stagingStart else { self.stagingStart = now; return }
+        let duration = (now - stagingStart) / .seconds(1)
+        guard duration >= 0.5, bytes > 0 else { return }
+        let rate = Double(bytes) / duration
+        stagingRate = "\(Int64(min(rate, Double(Int64.max / 2))).formattedFileSize)/s"
+    }
 
     init(total: Int64) { self.total = total }
 
@@ -153,6 +164,9 @@ final class Workspace {
     var keepSelection: Bool {
         didSet { defaults.set(keepSelection, forKey: "keepSelection") }
     }
+    var parallelTransfers: Bool {
+        didSet { defaults.set(parallelTransfers, forKey: "parallelTransfers") }
+    }
     var sparseFiles: Bool {
         didSet { defaults.set(sparseFiles, forKey: "sparseFiles") }
     }
@@ -171,6 +185,7 @@ final class Workspace {
         self.showHidden = showHidden
         checksum = defaults.bool(forKey: "checksum")
         keepSelection = defaults.bool(forKey: "keepSelection")
+        parallelTransfers = defaults.object(forKey: "parallelTransfers") as? Bool ?? true
         sparseFiles = defaults.object(forKey: "sparseFiles") as? Bool ?? true
         left = FileBrowserViewModel(path: leftPath, showHidden: showHidden)
         right = FileBrowserViewModel(path: rightPath, showHidden: showHidden)
@@ -321,35 +336,46 @@ final class Workspace {
         let transfer = try await self.recovery.prepare(preview, undoing: undo)
         self.log.append("Recovery files • \(self.recovery.directory(transfer.saved).path.displayPath)")
         try Task.checkCancellation()
-        let command = try await transfer.verifiedCommand()
         try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
-        try Task.checkCancellation()
         self.activity = undo == nil ? .transferring : .restoring
         self.progress = TransferProgress(total: preview.transferBytes)
         self.log.isVisible = true
         self.log.append(preview.plan.title)
-        self.log.append("$ " + command.display)
         self.log.append("Transfer restricted to planned paths.")
 
         // Even a cancelled or partial transfer may have changed the destination.
         var verified = false
         defer {
-            for pane in [self.left, self.right] where pane.endpoint == target { pane.refresh() }
-            let removed = preview.deletions == 0 ? "" : "  ·  \(preview.deletions.formatted()) removed"
-            let detail = verified ? "\(target.folderName)  ·  \(preview.transferSummary)\(removed)"
-                : "Some changes may remain. Check the log and recovery files before trying again."
-            statusNeedsAttention = !verified
-            self.result = TransferResult(verified: verified, undo: undo != nil, destination: target,
-                                         detail: detail, elapsed: Date().timeIntervalSince(started),
-                                         leftRevision: left.revision, rightRevision: right.revision)
+            if transferStarted {
+                for pane in [self.left, self.right] where pane.endpoint == target { pane.refresh() }
+                let removed = preview.deletions == 0 ? "" : "  ·  \(preview.deletions.formatted()) removed"
+                let detail = verified ? "\(target.folderName)  ·  \(preview.transferSummary)\(removed)"
+                    : "Some changes may remain. Check the log and recovery files before trying again."
+                statusNeedsAttention = !verified
+                self.result = TransferResult(verified: verified, undo: undo != nil, destination: target,
+                                             detail: detail, elapsed: Date().timeIntervalSince(started),
+                                             leftRevision: left.revision, rightRevision: right.revision)
+            }
         }
         let replacements = Set(preview.changes.filter { $0.kind == .replace }.map(\.path))
-        self.transferStarted = true
-        let result = try await command.run { lines, isError in
+        let result = try await transfer.runTransfer(accelerated: parallelTransfers, willApply: { command, staged in
+            try await MainActor.run {
+                try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
+                try Task.checkCancellation()
+                self.transferStarted = true
+                self.progress = TransferProgress(total: preview.transferBytes)
+                if staged > 0 { self.progress?.update(bytes: staged, item: nil) }
+                self.log.append("$ " + command.display)
+            }
+        }, notice: { message in
+            await self.log.append(message)
+        }, progress: { bytes, name in
+            await MainActor.run { self.progress?.stage(bytes: bytes, name: name) }
+        }) { lines, isError, staged in
             var bytes: Int64?
             let messages = isError ? lines : lines.compactMap { line -> String? in
                 if !line.hasPrefix("PS|"), let value = RsyncProgress.bytes(in: line) {
-                    bytes = max(value, bytes ?? 0)
+                    bytes = max(bytes ?? 0, staged + min(value, preview.transferBytes - staged))
                     return nil
                 }
                 guard let change = try? FileChange(line[...]) else { return line }

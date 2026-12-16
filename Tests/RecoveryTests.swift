@@ -64,6 +64,24 @@ final class RecoveryTests: XCTestCase {
         try assertSparseCopy(target, bytes: original)
     }
 
+    func testLargeRecoveryFileIsIndependentOfAnOpenOriginal() async throws {
+        let (plan, store) = try fixture(.selection(["large"]), mode: .update)
+        let target = URL(fileURLWithPath: plan.destination.dir + "/large")
+        let original = Data(repeating: 0x41, count: 8 << 20)
+        try original.write(to: target)
+        try write(plan.source.dir + "/large", "replacement")
+        let prior = try FileVersion(target.path)
+        let writer = try FileHandle(forWritingTo: target)
+        defer { try? writer.close() }
+        let point = try await sync(plan, store)
+        let backup = URL(fileURLWithPath: store.archive(point).dir + "/large")
+        XCTAssertNotEqual(try FileVersion(backup.path).id, prior.id)
+        try writer.write(contentsOf: Data("edit".utf8))
+        XCTAssertEqual(try Data(contentsOf: backup), original)
+        try await undo(store)
+        XCTAssertEqual(try Data(contentsOf: target), original)
+    }
+
     private func assertCannotUndo(_ store: RecoveryStore, file: StaticString = #filePath, line: UInt = #line) async {
         do {
             _ = try await store.undoPreview(using: [])

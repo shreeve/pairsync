@@ -35,7 +35,8 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 StrictModes no
 AllowUsers $(id -un)
-ForceCommand cd "$dir/home" && { if test -f "$dir/delay"; then /bin/sleep 0.8; fi; exec /bin/sh -c "\$SSH_ORIGINAL_COMMAND"; }
+Subsystem sftp /usr/libexec/sftp-server
+ForceCommand cd "$dir/home" && { if test -f "$dir/delay"; then /bin/sleep 0.8; fi; if test -f "$dir/no-sftp" && test "\$SSH_ORIGINAL_COMMAND" = /usr/libexec/sftp-server; then exit 1; fi; exec /bin/sh -c "\$SSH_ORIGINAL_COMMAND"; }
 PidFile $dir/sshd.pid
 EOF
     /usr/sbin/sshd -D -f "$dir/sshd_config" -E "$dir/sshd.log" &

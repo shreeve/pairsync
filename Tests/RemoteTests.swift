@@ -17,6 +17,190 @@ final class RemoteTests: XCTestCase {
         return host
     }
 
+    private func parallelFixture(upload: Bool = false, selected: Bool = true) async throws -> (SyncPlan, RecoveryStore) {
+        let host = try await connect()
+        let root = try temporaryDirectory()
+        let source = root + "/source", target = root + "/target"
+        try createFolder(source)
+        try createFolder(target)
+        var data = Data(count: (3 << 20) + 19)
+        data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+        try data.write(to: URL(fileURLWithPath: source + "/new"))
+        let plan = try SyncPlan(from: .init(host: upload ? nil : host, dir: source),
+                                to: .init(host: upload ? host : nil, dir: target), mode: .update,
+                                scope: selected ? .selection(["new"]) : .folder)
+        return (plan, RecoveryStore(root: URL(fileURLWithPath: root + "/history")))
+    }
+
+    func testParallelMixedTransfersAndUndo() async throws {
+        for upload in [true, false] {
+            let (plan, store) = try await parallelFixture(upload: upload, selected: false)
+            let source = plan.source.dir, target = plan.destination.dir
+            try createFolder(source + "/sub")
+            let odd = "/sub/#a'[?]\n.bin"
+            try FileManager.default.copyItem(atPath: source + "/new", toPath: source + odd)
+            XCTAssertEqual(chmod(source + odd, 0o640), 0)
+            try write(source + "/edit", "new content")
+            try write(target + "/edit", "old")
+            try write(target + "/untouched", "keep me")
+            let preview = try await store.preview(plan)
+            XCTAssertTrue(preview.parallelCandidates(minimum: 256 << 20).isEmpty)
+            XCTAssertEqual(Set(preview.parallelCandidates(minimum: 1).map(\.name)), ["new", String(odd.dropFirst())])
+            do {
+                let prepared = try await store.prepare(preview)
+                let result = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
+                    XCTAssertEqual(count, 2 * ((3 << 20) + 19))
+                })
+                XCTAssertEqual(result.status, 0, result.err)
+                try await prepared.finish()
+            }
+            for path in ["/new", odd, "/edit"] {
+                XCTAssertTrue(FileManager.default.contentsEqual(atPath: source + path, andPath: target + path))
+                var s = stat()
+                XCTAssertEqual(lstat(target + path, &s), 0)
+                XCTAssertEqual(s.st_nlink, 1)
+                if path == odd { XCTAssertEqual(s.st_mode & 0o777, 0o640) }
+            }
+            let unchanged = try await store.preview(plan)
+            XCTAssertTrue(unchanged.changes.isEmpty)
+            let (point, review) = try await store.undoPreview(using: [plan.source.host ?? plan.destination.host!])
+            XCTAssertTrue(review.parallelCandidates(minimum: 1).isEmpty)
+            _ = try await transfer(review, store: store, undoing: point)
+            XCTAssertEqual(try String(contentsOfFile: target + "/edit", encoding: .utf8), "old")
+            XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath: target)), ["edit", "untouched"])
+        }
+    }
+
+    func testParallelExclusivePublishAndLateArrival() async throws {
+        for upload in [true, false] {
+            let (plan, store) = try await parallelFixture(upload: upload)
+            let target = plan.destination.dir + "/new"
+            let prepared = try await store.prepare(plan.preview())
+            do {
+                _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
+                    XCTAssertGreaterThan(count, 0)
+                    try Data("late".utf8).write(to: URL(fileURLWithPath: target))
+                })
+                XCTFail("Must never replace an unapproved occupant")
+            } catch { XCTAssertTrue(error is UserError) }
+            XCTAssertEqual(try String(contentsOfFile: target, encoding: .utf8), "late")
+            XCTAssertFalse(store.hasLatest)
+        }
+    }
+
+    func testParallelCancelAndStaleApprovalPreserveUndo() async throws {
+        for cancel in [true, false] {
+            let (plan, store) = try await parallelFixture()
+            let source = plan.source.dir + "/new"
+            try write(plan.source.dir + "/first", "a")
+            let first = try SyncPlan(from: plan.source, to: plan.destination, mode: .update, scope: .selection(["first"]))
+            _ = try await transfer(first.preview(), store: store)
+            let prepared = try await store.prepare(plan.preview())
+            let job = Task {
+                try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, _ in
+                    XCTFail("Must recheck after staging")
+                }, progress: { bytes, _ in
+                    if bytes == (3 << 20) + 19 {
+                        if cancel { withUnsafeCurrentTask { $0?.cancel() } }
+                        else { try? Data("changed".utf8).write(to: URL(fileURLWithPath: source)) }
+                    }
+                })
+            }
+            do {
+                _ = try await job.value
+                XCTFail("Should have stopped before publication")
+            } catch {
+                if cancel { XCTAssertTrue(error is CancellationError) }
+                else { XCTAssertTrue(error is UserError) }
+            }
+            XCTAssertTrue(store.hasLatest)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: plan.destination.dir + "/new"))
+        }
+    }
+
+    func testParallelSkipsCompressibleSparseMirrorAndDisabled() async throws {
+        let (plan, store) = try await parallelFixture(selected: false)
+        let path = plan.source.dir + "/new"
+        try Data(repeating: 65, count: 1 << 20).write(to: URL(fileURLWithPath: path))
+        try write(plan.source.dir + "/sparse")
+        XCTAssertEqual(truncate(plan.source.dir + "/sparse", 2 << 20), 0)
+        let mirror = try SyncPlan(from: plan.source, to: plan.destination, mode: .mirror, scope: .folder)
+        let mirrorReview = try await store.preview(mirror)
+        XCTAssertTrue(mirrorReview.parallelCandidates(minimum: 1).isEmpty)
+        let prepared = try await store.prepare(plan.preview())
+        _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
+            XCTAssertEqual(count, 0)
+        }).output()
+        try await prepared.finish()
+        let (manual, other) = try await parallelFixture()
+        let ordinary = try await other.prepare(manual.preview())
+        _ = try await ordinary.runTransfer(accelerated: false, minimum: 1, willApply: { _, count in
+            XCTAssertEqual(count, 0)
+        }).output()
+        try await ordinary.finish()
+    }
+
+
+    func testParallelFallbackWithUnavailableSFTP() async throws {
+        let (plan, store) = try await parallelFixture()
+        let dir = try XCTUnwrap(ProcessInfo.processInfo.environment["PAIRSYNC_TEST_HOME"])
+        let sentinel = dir + "/../no-sftp"
+        try write(sentinel)
+        defer { try? FileManager.default.removeItem(atPath: sentinel) }
+        let prepared = try await store.prepare(plan.preview())
+        let fallback = expectation(description: "SFTP failure starts a fresh preflight")
+        _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
+            XCTAssertEqual(count, 0)
+        }, notice: { message in
+            if message.contains("Rechecking") { fallback.fulfill() }
+        }).output()
+        await fulfillment(of: [fallback], timeout: 2)
+        try await prepared.finish()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.stageJournal.path))
+        XCTAssertTrue(store.hasLatest)
+    }
+
+    func testParallelSelectedFileRetiresInterruptedStage() async throws {
+        let (plan, store) = try await parallelFixture()
+        let prepared = try await store.prepare(plan.preview())
+        let uuid = UUID().uuidString
+        let stage = "/private/tmp/pairsync-stage-" + uuid
+        try FileManager.default.createDirectory(atPath: stage, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(atPath: stage) }
+        try write(stage + "/" + UUID().uuidString, "partial")
+        try write(prepared.stageJournal.path, uuid)
+        try write(plan.source.dir + "/unselected", "must never transfer")
+        _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
+            XCTAssertEqual(count, (3 << 20) + 19)
+        }).output()
+        try await prepared.finish()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.stageJournal.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: plan.destination.dir), ["new"])
+    }
+
+
+    func testParallelRejectsEditedStageBeforePublication() async throws {
+        let (plan, store) = try await parallelFixture()
+        let prepared = try await store.prepare(plan.preview())
+        do {
+            _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
+                XCTAssertGreaterThan(count, 0)
+                let uuid = try String(contentsOf: prepared.stageJournal, encoding: .utf8)
+                let folder = URL(fileURLWithPath: "/private/tmp/pairsync-stage-" + uuid)
+                let item = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+                let handle = try FileHandle(forWritingTo: item)
+                try handle.write(contentsOf: Data(repeating: 0, count: 512))
+                try handle.close()
+            })
+            XCTFail("An edited stage must never be published")
+        } catch { XCTAssertTrue(error is UserError) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.destination.dir + "/new"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.stageJournal.path))
+    }
+
+
     func testConnectFindsRsync3() async throws {
         let host = try await connect()
         let rsync = try XCTUnwrap(host.rsyncPath)
@@ -190,6 +374,70 @@ final class RemoteTests: XCTestCase {
         for i in 0..<2000 { try Data().write(to: URL(fileURLWithPath: "\(dir)/file-with-a-longish-name-\(i).txt")) }
         let items = try await host.list(dir)
         XCTAssertEqual(items.count, 2000)
+        var fallback = host
+        fallback.supportsBatchMetadata = false
+        let standard = try await fallback.list(dir)
+        XCTAssertEqual(standard, items)
+    }
+
+    func testBatchMetadataMatchesStatAndProtectsReviewedItems() async throws {
+        let host = try await connect()
+        XCTAssertTrue(host.supportsBatchMetadata)
+        var fallback = host
+        fallback.supportsBatchMetadata = false
+        let root = try temporaryDirectory()
+        let dir = root + "/source"
+        try createFolder(dir)
+        try createFolder(root + "/target")
+        let names = (0..<40).map { "name\($0)" } + ["-a", "é", "x\r", "a\nb", "'$(echo 1)*", "📄"]
+        for name in names { try write(dir + "/" + name, "before") }
+        try FileManager.default.createSymbolicLink(atPath: dir + "/broken", withDestinationPath: "missing")
+        let paths = [".", "broken"] + names.reversed() + ["name0"]
+        let legacy = try await fallback.versions(paths, in: dir, includeFolderAccess: true)
+        let batch = try await host.versions(paths, in: dir, includeFolderAccess: true)
+        XCTAssertEqual(batch, legacy, "Undo receipts must survive the switch to batched reads")
+        do {
+            _ = try await host.versions(paths + ["missing"], in: dir)
+            XCTFail("A partial metadata read was accepted")
+        } catch { XCTAssertTrue(error is UserError) }
+        let before = try await fallback.list(dir)
+        let after = try await host.list(dir)
+        XCTAssertEqual(after, before)
+        let plan = try SyncPlan(from: .init(host: host, dir: dir), to: .init(dir: root + "/target"),
+                                mode: .update, scope: .selection(Array(names.prefix(40))))
+        let preview = try await plan.preview()
+        let file = dir + "/name39"
+        let prior = try FileVersion(file)
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: file))
+        try handle.write(contentsOf: Data("edited".utf8))
+        try handle.close()
+        let times = [timespec(tv_sec: 0, tv_nsec: 0), timespec(tv_sec: prior.modified, tv_nsec: prior.modifiedNanos)]
+        XCTAssertEqual(utimensat(AT_FDCWD, file, times, 0), 0)
+        let changed = try FileVersion(file)
+        XCTAssertEqual(prior.id, changed.id)
+        XCTAssertEqual(prior.size, changed.size)
+        XCTAssertEqual(prior.modifiedNanos, changed.modifiedNanos)
+        await assertStale(preview)
+    }
+
+    func testRemoteUndoAcrossMetadataReaders() async throws {
+        let host = try await connect()
+        var legacy = host
+        legacy.supportsBatchMetadata = false
+        let root = try temporaryDirectory()
+        let source = root + "/source", target = root + "/target"
+        try createFolder(source)
+        try createFolder(target)
+        for i in 0..<36 { try write(source + "/file\(i)", "incoming") }
+        try write(target + "/file1", "old")
+        let store = RecoveryStore(root: URL(fileURLWithPath: root + "/history"))
+        let plan = try SyncPlan(from: .init(dir: source), to: .init(host: legacy, dir: target),
+                                mode: .update, scope: .folder)
+        _ = try await transfer(plan.preview(), store: store)
+        let (record, review) = try await store.undoPreview(using: [host])
+        _ = try await transfer(review, store: store, undoing: record)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target), ["file1"])
+        XCTAssertEqual(try String(contentsOfFile: target + "/file1", encoding: .utf8), "old")
     }
 
     func testListsAndDeletesOddNames() async throws {

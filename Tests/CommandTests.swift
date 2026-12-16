@@ -22,6 +22,16 @@ final class CommandTests: XCTestCase {
         XCTAssertNil(RsyncProgress.bytes(in: "-1  20%  30.00MB/s   0:00:00"))
     }
 
+    func testStagingRateUsesCumulativeBytesAndElapsedTime() {
+        var progress = TransferProgress(total: 500_000_000)
+        let start = ContinuousClock.now
+        progress.stage(bytes: 0, name: "new", now: start)
+        XCTAssertNil(progress.stagingRate)
+        progress.stage(bytes: 250_000_000, name: "new", now: start + .seconds(2))
+        XCTAssertEqual(progress.fraction, 0.5)
+        XCTAssertEqual(progress.stagingRate, Int64(125_000_000).formattedFileSize + "/s")
+    }
+
     func testLiveBytesArriveDuringOneLargeFile() async throws {
         try requireTools()
         let root = try temporaryDirectory()

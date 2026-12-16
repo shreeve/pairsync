@@ -107,7 +107,7 @@ struct SyncPlan: Equatable, Sendable {
     /// Preview the requested scope. A confirmed transfer narrows it to the
     /// reviewed paths and the parents needed to reach them.
     func command(dryRun: Bool, deletionLimit: Int = 0, folders: FolderPair? = nil,
-                 reportProgress: Bool = false, reviewed: RecoveryPaths? = nil,
+                 reportProgress: Bool = false, reviewed: RecoveryPaths? = nil, excluding: Set<String> = [],
                  beforeTransfer: (@Sendable () throws -> Void)? = nil) -> Command {
         var args = mode.rsyncFlags + ["--itemize-changes", "--out-format=PS|%i|%l|%M|%n"]
         if checksum { args.append("--checksum") }
@@ -124,15 +124,16 @@ struct SyncPlan: Equatable, Sendable {
         if let host = remote.host { args += host.rsyncOptions(in: remote.dir, matching: folders?.remoteID) }
         let input: Data?
         var manifest: Command.FileArgument?
-        switch (scope, reviewed?.all) {
+        let remaining = reviewed?.all.filter { !excluding.contains($0) }
+        switch (scope, remaining) {
         case (.selection(let names), _):
             // --files-from changes -a's recursion default. Prefix ./ to protect
             // leading # and ; from comment parsing. Don't sync the parent metadata.
             args += ["-r", "--no-relative", "--from0"]
-            let roots = (reviewed?.roots ?? names).lazy.map { "./" + $0 }.nulDelimited
+            let roots = (remaining?.filter(\.isItemName) ?? names).lazy.map { "./" + $0 }.nulDelimited
             // --files-from already limits the top level. Repeating those
             // names as filter rules would cost a linear search per file.
-            let children = reviewed?.all.lazy.filter { !$0.isItemName }.map(\.rsyncInclusionRule).nulDelimited
+            let children = remaining?.lazy.filter { !$0.isItemName }.map(\.rsyncInclusionRule).nulDelimited
             if let children, !children.isEmpty {
                 manifest = ("--files-from=", roots)
                 args.append("--include-from=-")

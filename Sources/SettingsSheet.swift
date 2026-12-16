@@ -150,6 +150,10 @@ struct SettingsSheet: View {
             }
             heading("Transfers")
             card {
+                option("Accelerate large additions over SSH",
+                       "Use parallel SFTP for eligible new files in Update. Turn off to use rsync for every file.",
+                       $workspace.parallelTransfers, id: "parallelTransfers")
+                Hairline()
                 option("Use sparse files",
                        "Save disk space on long runs of zeros during sync, recovery, and undo. Turn off for files that need space reserved in advance.",
                        $workspace.sparseFiles, id: "sparseFiles")

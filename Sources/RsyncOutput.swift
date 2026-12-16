@@ -59,6 +59,9 @@ extension RemoteHost {
     static func parseListing(_ output: String, in dir: String) throws -> [FileItem] {
         var items: [FileItem] = []
         var seen = Set<String>()
+        // Bulk copies often share a timestamp. Bound this cache to one listing
+        // so a later refresh always reads the current metadata.
+        var dates: [String: Date] = [:]
         for line in output.split(separator: "\n") {
             let columns = line.utf8.split(separator: 32, maxSplits: 4)
             let fields = columns.prefix(4).map { String(decoding: $0, as: UTF8.self) }
@@ -73,9 +76,11 @@ extension RemoteHost {
             guard name.isItemName, seen.insert(name).inserted else {
                 throw UserError("The remote listing contains an invalid or ambiguous filename.")
             }
+            let stamp = "\(fields[2]) \(fields[3])"
+            let modified = dates[stamp] ?? dateFormat.date(from: stamp)
+            if dates.count < 64 { dates[stamp] = modified }
             items.append(FileItem(path: dir.withSlash + name, name: name, isDirectory: kind == "d",
-                                  isHidden: name.hasPrefix("."), size: size,
-                                  modified: dateFormat.date(from: "\(fields[2]) \(fields[3])")))
+                                  isHidden: name.hasPrefix("."), size: size, modified: modified))
         }
         return items.sorted(by: FileItem.displayOrder)
     }

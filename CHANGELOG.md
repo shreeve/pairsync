@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0 · December 16, 2026
+
+### Faster transfers between Macs
+
+- **Update** can now split a new file of 256 MiB or larger across up to four encrypted SFTP connections. The transfer bar shows the average speed while PairSync stages the file.
+- Existing files still use rsync, which can skip matching files and reuse unchanged blocks in edited files. Sparse and highly compressible files, Mirror and Undo also stay with rsync.
+- Acceleration is on by default for compatible Macs. To use rsync for every file, turn off **Settings → Sync → Accelerate large additions over SSH**.
+
+### One preview and one Undo
+
+- PairSync checks the approved changes again after staging. If a file appears where a staged addition would go, PairSync stops before overwriting it. Both transfer methods share the final checksum check and one Undo record.
+- Large remote folders load faster on compatible Macs. On the same APFS volume, PairSync can also use independent clones to save large local files for recovery.
+
 ## 0.9.0 · December 16, 2026
 
 ### Fit more files on screen

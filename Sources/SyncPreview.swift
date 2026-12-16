@@ -84,7 +84,7 @@ struct SyncPreview: Equatable, Sendable {
 
     /// Check identities and metadata for the approved entries without asking
     /// rsync to enumerate and compare the trees a second time.
-    func verifiedCommand(beforeTransfer: (@Sendable () throws -> Void)? = nil) async throws -> Command {
+    func verifiedCommand(excluding: Set<String> = [], beforeTransfer: (@Sendable () throws -> Void)? = nil) async throws -> Command {
         guard !changes.isEmpty else { throw UserError("There are no changes to apply.") }
         let reportProgress = transferBytes > 0 ? await RsyncProgress.supported.value : false
         // No parent stamp protects a top-level addition in a selection or Undo.
@@ -98,7 +98,7 @@ struct SyncPreview: Equatable, Sendable {
             throw UserError("The folders or proposed changes have changed. Review a new preview before syncing.")
         }
         return plan.command(dryRun: false, deletionLimit: deletions, folders: folders,
-                            reportProgress: reportProgress, reviewed: paths, beforeTransfer: beforeTransfer)
+                            reportProgress: reportProgress, reviewed: paths, excluding: excluding, beforeTransfer: beforeTransfer)
     }
 }
 
