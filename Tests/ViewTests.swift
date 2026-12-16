@@ -38,6 +38,20 @@ final class ViewTests: XCTestCase {
         try await check(view)
     }
 
+    func testSyncButtonsIdentifyWhichModeDeletesExtras() throws {
+        let mirror = try XCTUnwrap(SyncMode.allCases.first { $0.rsyncFlags.contains("--delete") })
+        let update = try XCTUnwrap(SyncMode.allCases.first { !$0.rsyncFlags.contains("--delete") })
+        XCTAssertEqual(mirror.rawValue, "Mirror")
+        XCTAssertEqual(mirror.icon, "equal")
+        XCTAssertEqual(mirror.subtitle, "Deletes extras")
+        XCTAssertEqual(update.rawValue, "Update")
+        XCTAssertEqual(update.icon, "plus")
+        XCTAssertEqual(update.subtitle, "Keeps extras")
+        for mode in [mirror, update] {
+            XCTAssertNotNil(NSImage(systemSymbolName: mode.icon, accessibilityDescription: nil))
+        }
+    }
+
     func testDirectionPickerAndConnectionEditor() async throws {
         let ws = try await fixtures()
         defer { ws.stop() }
@@ -64,7 +78,7 @@ final class ViewTests: XCTestCase {
         let ws = try await fixtures()
         defer { ws.stop() }
         ws.left.selectAll()
-        ws.preview(.force)
+        ws.preview(.mirror)
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
         let content = PreviewSheet(review: review).environment(ws)
@@ -91,7 +105,7 @@ final class ViewTests: XCTestCase {
         let item = try XCTUnwrap(ws.left.items.first { $0.name == "notes" })
         try FileManager.default.copyItem(atPath: item.path, toPath: ws.right.path + "/notes")
         ws.left.toggle(item)
-        ws.preview(.slurp)
+        ws.preview(.update)
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
         XCTAssertTrue(review.preview.changes.isEmpty)
@@ -110,7 +124,7 @@ final class ViewTests: XCTestCase {
         let ws = try await fixtures()
         defer { ws.stop() }
         ws.left.selectAll()
-        ws.preview(.force)
+        ws.preview(.mirror)
         try await waitFor { !ws.isWorking }
         ws.apply(try XCTUnwrap(ws.review))
         try await waitFor { !ws.isWorking && ws.right.isReady }

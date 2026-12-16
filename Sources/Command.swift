@@ -26,22 +26,26 @@ struct ToolResult: Sendable {
 /// Data supplied on stdin is never interpreted by a shell or added to argv.
 struct Command: Sendable {
     typealias Output = @Sendable (_ lines: [String], _ isError: Bool) async -> Void
+    typealias FileArgument = (option: String, data: Data)
 
     let executable: String
     let arguments: [String]
     let input: Data?
+    private let fileArgument: FileArgument?
     private let beforeLaunch: (@Sendable () throws -> Void)?
 
-    init(_ executable: String, _ arguments: [String], input: Data? = nil,
+    init(_ executable: String, _ arguments: [String], input: Data? = nil, fileArgument: FileArgument? = nil,
          beforeLaunch: (@Sendable () throws -> Void)? = nil) {
         self.executable = executable
         self.arguments = arguments
         self.input = input
+        self.fileArgument = fileArgument
         self.beforeLaunch = beforeLaunch
     }
 
     var display: String {
-        ([executable] + arguments).map { word in
+        let options = fileArgument.map { [$0.option + "<temporary file>"] } ?? []
+        return ([executable] + options + arguments).map { word in
             if !word.isEmpty && word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_./:=@,+%".contains($0)) }) {
                 return word
             }
@@ -52,18 +56,28 @@ struct Command: Sendable {
     func run(stream: Output? = nil) async throws -> ToolResult {
         try Task.checkCancellation()
         // Foundation raises an Objective-C exception for oversized argument lists.
-        guard arguments.count < 4096, !arguments.contains(where: { $0.utf8.contains(0) }) else {
+        guard arguments.count + (fileArgument == nil ? 0 : 1) < 4096,
+              !arguments.contains(where: { $0.utf8.contains(0) }), fileArgument?.option.utf8.contains(0) != true else {
             throw UserError("Invalid arguments for \(executable).")
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
+        // rsync can take only one list on stdin. Keep the other private and
+        // remove it after the child exits, including cancellation and launch errors.
+        let extra = try fileArgument.map { try Self.inputFile($0.data, named: true) }
+        defer { if let extra { unlink(extra.path) } }
+        if let extra, let fileArgument {
+            try extra.file.close()
+            process.arguments = [fileArgument.option + extra.path] + arguments
+        } else {
+            process.arguments = arguments
+        }
         // Finder doesn't provide a locale. Set it on the child only.
         var environment = ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "en_US.UTF-8"
         process.environment = environment
         let out = Pipe(), err = Pipe()
-        process.standardInput = try input.map(Self.inputFile) ?? FileHandle.nullDevice
+        process.standardInput = try input.map { try Self.inputFile($0, named: false).file } ?? FileHandle.nullDevice
         process.standardOutput = out
         process.standardError = err
 
@@ -139,19 +153,23 @@ struct Command: Sendable {
         }
     }
 
-    /// Unlink immediately. The descriptor survives until the process closes it, even
-    /// for a huge manifest, an early exit, a failed launch, or an app crash.
-    private static func inputFile(_ bytes: Data) throws -> FileHandle {
+    /// Unlink stdin immediately. Only a list opened by name needs to stay on disk.
+    private static func inputFile(_ bytes: Data, named: Bool) throws -> (file: FileHandle, path: String) {
         var path = Array((NSTemporaryDirectory() + "/pairsync.XXXXXX").utf8CString)
         let fd = mkstemp(&path)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        guard unlink(path) == 0 else {
+        guard named || unlink(path) == 0 else {
             throw POSIXError(.init(rawValue: errno) ?? .EIO)
         }
-        try file.write(contentsOf: bytes)
-        try file.seek(toOffset: 0)
-        return file
+        do {
+            try file.write(contentsOf: bytes)
+            try file.seek(toOffset: 0)
+            return (file, path.withUnsafeBytes { String(decoding: $0.dropLast(), as: UTF8.self) })
+        } catch {
+            if named { unlink(path) }
+            throw error
+        }
     }
 
     /// Blocking reads stay off Swift's cooperative pool. Split at byte boundaries

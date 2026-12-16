@@ -16,7 +16,7 @@ enum AppTheme: String, CaseIterable {
 }
 
 extension SyncMode {
-    var tint: Color { self == .force ? .orange : .blue }
+    var tint: Color { self == .mirror ? .orange : .blue }
 }
 
 extension FileChange.Kind {

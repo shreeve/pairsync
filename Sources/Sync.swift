@@ -40,7 +40,6 @@ enum Activity: String {
     case idle = "Ready"
     case previewing = "Preparing preview…"
     case saving = "Saving recovery files…"
-    case verifying = "Checking for changes…"
     case transferring = "Syncing…"
     case restoring = "Restoring files…"
     case finishing = "Verifying synced files…"
@@ -48,7 +47,7 @@ enum Activity: String {
     case inspecting = "Checking item…"
     case deleting = "Removing item…"
 
-    var canCancel: Bool { [.previewing, .saving, .verifying, .transferring, .restoring, .finishing].contains(self) }
+    var canCancel: Bool { [.previewing, .saving, .transferring, .restoring, .finishing].contains(self) }
 }
 
 struct TransferProgress: Equatable {
@@ -250,7 +249,6 @@ final class Workspace {
             let transfer = try await self.recovery.prepare(preview, undoing: undo)
             self.log.append("Recovery files • \(self.recovery.directory(transfer.saved).path.displayPath)")
             try Task.checkCancellation()
-            self.activity = .verifying
             let command = try await transfer.verifiedCommand()
             try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
             try Task.checkCancellation()
@@ -259,7 +257,7 @@ final class Workspace {
             self.log.isVisible = true
             self.log.append(preview.plan.title)
             self.log.append("$ " + command.display)
-            if command.input != nil { self.log.append("Selected paths supplied on standard input.") }
+            self.log.append("Transfer restricted to reviewed paths.")
 
             // Even a cancelled or partial transfer may have changed the destination.
             defer {

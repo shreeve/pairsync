@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.3 · December 16, 2026
+
+### See what each sync will do
+
+- **= Mirror** replaces Force. It deletes extras inside mirrored folders to match the source.
+- **+ Update** replaces Slurp. It copies new and changed files while keeping unrelated items.
+- Click **?** beside **Preview sync** for a side-by-side comparison, or hover over either button. Both modes can overwrite matching files, even newer ones.
+- The arrows on both buttons follow the direction picker. Your keyboard shortcuts and Undo history still work.
+
+### Start copying sooner
+
+- Confirming a preview skips the second full comparison. PairSync saves recovery copies and checks the affected entries before copying.
+- The transfer uses the names in your review. A file added under a different name while the sync is starting stays out of the transfer, even when Mirror is deleting extras.
+
 ## 0.8.2 · December 16, 2026
 
 ### Update from PairSync

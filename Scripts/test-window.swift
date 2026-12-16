@@ -257,6 +257,18 @@ struct Fixture {
             }
         }
         if !large {
+            try ui.measure("Mirror and Update comparison") {
+                _ = try ui.element("preview.Mirror", containing: "Deletes extras")
+                _ = try ui.element("preview.Update", containing: "Keeps extras")
+                try ui.element("sync.compare").press()
+                _ = try ui.element("compare.Mirror", containing: "Deletes extra items")
+                _ = try ui.element("compare.Update", containing: "Keeps unrelated items")
+                _ = try ui.element("compare.warning", containing: "overwrite matching files")
+                try ui.key(kVK_Escape)
+                try wait("closing the comparison") { ui.main?.find("compare.warning") == nil }
+                try require(ui.main?.find("folder.title") == nil && ui.main?.find("review.title") == nil,
+                            "Viewing the comparison started a preview")
+            }
             try ui.measure("System, Light and Dark on the first menu") {
                 let menu = try ui.element("appearance")
                 try menu.press()
@@ -336,20 +348,26 @@ struct Fixture {
             try wait("deselecting all") { ui.main?.find("left.selected") == nil }
             try ui.element("arrow.left").press()
             _ = try ui.element("directionLabel", containing: "Right to left")
+            _ = try ui.element("preview.Mirror", containing: "Right to left")
+            _ = try ui.element("preview.Update", containing: "Right to left")
             _ = try ui.element("right.pane", containing: "source")
             try ui.element("arrow.right").press()
             _ = try ui.element("directionLabel", containing: "Left to right")
+            _ = try ui.element("preview.Mirror", containing: "Left to right")
+            _ = try ui.element("preview.Update", containing: "Left to right")
 
             try ui.measure("Whole-folder prompt and safe default") {
                 try ui.key(kVK_ANSI_S, commandShift)
                 _ = try ui.element("folder.title", containing: "entire folder")
+                _ = try ui.element("folder.warning", containing: "Update can overwrite matching files")
                 try require(ui.main?.find("review.filter") == nil, "The prompt was bypassed")
-                try ui.key(kVK_Return, focus: "preview.Slurp")
+                try ui.key(kVK_Return, focus: "preview.Update")
                 try require(ui.main?.find("review.filter") == nil, "Return confirmed the entire folder")
                 try ui.key(kVK_ANSI_F, commandOption)
+                _ = try ui.element("folder.warning", containing: "Mirror can overwrite files and delete extra items")
                 try require(try ui.element("folder.from").help == to && ui.element("folder.to").help == from,
                             "The prompt swapped the reverse endpoints")
-                try ui.key(kVK_Escape, focus: "preview.Force")
+                try ui.key(kVK_Escape, focus: "preview.Mirror")
                 try check(target, before)
             }
         }
@@ -366,6 +384,7 @@ struct Fixture {
             }
             try wait("focus on review.filter", seconds: 30) { ui.focus == "review.filter" }
             let title = try ui.element("review.title", containing: "Left to right")
+            try require(title.text.contains("Mirror preview"), "The preview omits the selected sync mode")
             _ = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
             try require(try ui.element("review.from").help == from && ui.element("review.to").help == to,
                         "Refusing to confirm unexpected endpoints")
@@ -375,7 +394,7 @@ struct Fixture {
                 _ = try ui.element("review.apply", containing: "bypass the Trash")
             }
         }
-        try ui.measure("Force preview") { try review() }
+        try ui.measure("Mirror preview") { try review() }
         if !large {
             try ui.key(kVK_Tab)
             try wait("leaving the filter field") { ui.focus != "review.filter" }
@@ -403,12 +422,12 @@ struct Fixture {
             _ = try ui.element("review.scopeNotice", containing: "changes will apply")
             _ = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
         }
-        try ui.key(kVK_Escape, focus: "preview.Force")
+        try ui.key(kVK_Escape, focus: "preview.Mirror")
         try check(source, files)
         try peer?.verify()
         try check(target, before)
         try require(ui.main?.find("undo") == nil, "Cancelling created an undo record")
-        print("Cancel left both folders unchanged and returned focus to Force")
+        print("Cancel left both folders unchanged and returned focus to Mirror")
 
         try review()
         try ui.measure("Sync with live log") {

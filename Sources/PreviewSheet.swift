@@ -96,11 +96,11 @@ struct PreviewSheet: View {
                     .accessibilityIdentifier("review.cancel")
                 if !preview.changes.isEmpty {
                     Button(actionTitle,
-                           role: preview.hasDestructiveChanges || plan.mode == .force ? .destructive : nil) {
+                           role: preview.hasDestructiveChanges || plan.mode == .mirror ? .destructive : nil) {
                         workspace.apply(review)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(preview.hasDestructiveChanges || plan.mode == .force ? .red : .accentColor)
+                    .tint(preview.hasDestructiveChanges || plan.mode == .mirror ? .red : .accentColor)
                     .accessibilityIdentifier("review.apply")
                     .accessibilityLabel("\(actionTitle). \(applyScope) \(risk)")
                 }
@@ -160,7 +160,7 @@ struct PreviewSheet: View {
 
     private var actionTitle: String {
         if plan.isUndo { return "Undo Sync" }
-        return plan.mode == .force ? "Mirror to Destination" : "Update Destination"
+        return plan.mode == .mirror ? "Mirror to Destination" : "Update Destination"
     }
 
     private var comparisonNote: String {

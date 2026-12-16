@@ -99,7 +99,7 @@ struct FolderPair: Equatable, Sendable {
 extension SyncPlan {
     /// Run before preview and again before transfer. The application only syncs
     /// between existing, successfully listed directories.
-    func validateFolders() async throws -> FolderPair {
+    func validateFolders(reviewed: RecoveryPaths? = nil) async throws -> FolderPair {
         try Task.checkCancellation()
         let src = source.isLocal ? try Directory(source.dir) : nil
         let dst = destination.isLocal ? try Directory(destination.dir) : nil
@@ -119,7 +119,7 @@ extension SyncPlan {
                     try protectRecoveryTree(destination.dir, names: names, from: src)
                 }
             case .selection(let names):
-                for name in names {
+                for name in reviewed?.roots ?? names {
                     try Task.checkCancellation()
                     let sourcePath = source.dir.withSlash + name
                     let targetPath = destination.dir.withSlash + name
@@ -137,7 +137,7 @@ extension SyncPlan {
                 }
             }
         }
-        let protectRoot = mode == .force && (scope == .folder || isUndo)
+        let protectRoot = mode == .mirror && (scope == .folder || isUndo)
         if protectRoot, dst?.isRoot == true {
             throw UserError("Can't mirror an entire folder to the filesystem root.")
         }

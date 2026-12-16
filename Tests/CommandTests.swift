@@ -163,6 +163,19 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(result.status, 0)
     }
 
+    func testPrivateManifestLivesOnlyForTheChildProcess() async throws {
+        let contents = Data("./#name\0./line\nbreak\0".utf8)
+        let command = Command("/usr/bin/stat", [], fileArgument: ("", contents))
+        let stat = try await command.run().output().trimmingCharacters(in: .newlines)
+        XCTAssertTrue(stat.contains(" -rw------- "))
+        let path = try XCTUnwrap(stat.range(of: NSTemporaryDirectory()))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: String(stat[path.lowerBound...])))
+
+        let copy = Command("/bin/cat", ["-"], input: Data("stdin".utf8), fileArgument: ("", contents))
+        let result = try await copy.run().output()
+        XCTAssertEqual(Data(result.utf8), contents + Data("stdin".utf8))
+    }
+
     func testCancellationStopsAHelperHoldingThePipeAfterParentExit() async throws {
         let root = try temporaryDirectory()
         let script = #"sleep 12 & echo $$ > "$1"; sleep 0.1; exit 0"#

@@ -15,7 +15,7 @@ extension XCTestCase {
 final class RecoveryTests: XCTestCase {
     private let fm = FileManager.default
 
-    private func fixture(_ scope: SyncScope = .folder, mode: SyncMode = .force) throws -> (SyncPlan, RecoveryStore) {
+    private func fixture(_ scope: SyncScope = .folder, mode: SyncMode = .mirror) throws -> (SyncPlan, RecoveryStore) {
         try requireTools()
         let root = try temporaryDirectory()
         try createFolder(root + "/source")
@@ -106,7 +106,7 @@ final class RecoveryTests: XCTestCase {
 
     func testLiteralSelectionPreservesUnlistedSiblingsAndLaterUnrelatedWork() async throws {
         let names = ["a*b", "what?", "[123]", "a\\b", #"\?[]*"#, "x\ny", "# ;", "-dash", "sub"]
-        let (plan, store) = try fixture(.selection(names), mode: .slurp)
+        let (plan, store) = try fixture(.selection(names), mode: .update)
         let src = plan.source.dir, dst = plan.destination.dir
         try createFolder(src + "/sub")
         try createFolder(dst + "/sub")
@@ -208,11 +208,11 @@ final class RecoveryTests: XCTestCase {
             XCTAssertFalse(fm.fileExists(atPath: endpoint.dir + "/Library"))
         }
         let home = RecoveryStore(root: URL(fileURLWithPath: plan.destination.dir + "/Library/Recovery"))
-        let selected = try SyncPlan(from: plan.source, to: plan.destination, mode: .force, scope: .selection(["file"]))
+        let selected = try SyncPlan(from: plan.source, to: plan.destination, mode: .mirror, scope: .selection(["file"]))
         _ = try await sync(selected, home)
         try await undo(home)
         XCTAssertEqual(try contents(plan.destination.dir + "/file"), "original")
-        let unsafe = try SyncPlan(from: plan.source, to: plan.destination, mode: .force, scope: .selection(["Library"]))
+        let unsafe = try SyncPlan(from: plan.source, to: plan.destination, mode: .mirror, scope: .selection(["Library"]))
         XCTAssertThrowsError(try home.checkPlacement(unsafe))
     }
 
@@ -229,7 +229,7 @@ final class RecoveryTests: XCTestCase {
         XCTAssertEqual(try fm.attributesOfItem(atPath: dst)[.posixPermissions] as? Int, 0o700)
 
         try write(src + "/file", "new")
-        let selected = try SyncPlan(from: plan.source, to: plan.destination, mode: .slurp, scope: .selection(["file"]))
+        let selected = try SyncPlan(from: plan.source, to: plan.destination, mode: .update, scope: .selection(["file"]))
         _ = try await sync(selected, store)
         try fm.setAttributes([.posixPermissions: 0o740], ofItemAtPath: dst)
         await assertCannotUndo(store)
@@ -258,7 +258,7 @@ final class RecoveryTests: XCTestCase {
     func testEditsDuringFinalVerificationLeaveManualRecovery() async throws {
         let (folders, store) = try fixture()
         let plan = try SyncPlan(from: folders.source, to: folders.destination,
-                                mode: .slurp, scope: .selection(["report"]))
+                                mode: .update, scope: .selection(["report"]))
         try write(plan.source.dir + "/report", "incoming")
         try write(plan.destination.dir + "/report", "old report")
         let prepared = try await store.prepare(plan.preview())
@@ -278,7 +278,7 @@ final class RecoveryTests: XCTestCase {
     func testRecoveryFiltersRejectTraversalEvenWithCombiningCharacters() throws {
         let src = SyncEndpoint(dir: "/source"), dst = SyncEndpoint(dir: "/destination")
         for path in ["", ".", "..", "/bad", "a//b", "a/../b", "a/\u{301}/../child", "x\0y", "x/"] {
-            XCTAssertThrowsError(try SyncPlan(from: src, to: dst, mode: .force, scope: .recovery([path])))
+            XCTAssertThrowsError(try SyncPlan(from: src, to: dst, mode: .mirror, scope: .recovery([path])))
         }
         XCTAssertEqual("parent/\u{301}odd".firstComponent, "parent")
     }

@@ -60,11 +60,11 @@ struct PairSyncCommands: Commands {
             selection(.right, all: false)
         }
         CommandMenu("Sync") {
-            sync(.force, .leftToRight)
-            sync(.slurp, .leftToRight)
+            sync(.mirror, .leftToRight)
+            sync(.update, .leftToRight)
             Divider()
-            sync(.force, .rightToLeft)
-            sync(.slurp, .rightToLeft)
+            sync(.mirror, .rightToLeft)
+            sync(.update, .rightToLeft)
             Divider()
             Button("Undo Last Sync…") { workspace.undoLastSync() }
                 .keyboardShortcut("z", modifiers: [.command, .option])
@@ -87,7 +87,7 @@ struct PairSyncCommands: Commands {
         Button("Preview \(mode.rawValue) \(direction.arrow)…") {
             workspace.preview(mode, direction: direction)
         }
-        .keyboardShortcut(mode == .force ? "f" : "s", modifiers: [.command, direction == .leftToRight ? .shift : .option])
+        .keyboardShortcut(mode == .mirror ? "f" : "s", modifiers: [.command, direction == .leftToRight ? .shift : .option])
         .disabled(!workspace.canPreview)
     }
 }

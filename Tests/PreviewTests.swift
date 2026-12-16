@@ -22,7 +22,7 @@ final class PreviewTests: XCTestCase {
         try write(dst.dir + "/extra")
         try FileManager.default.createSymbolicLink(atPath: dst.dir + "/link", withDestinationPath: "missing")
         try write(src.dir + "/link")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
         let preview = try await plan.preview()
         XCTAssertEqual(preview.deletions, 2)
         XCTAssertEqual(preview.replacements, 2)
@@ -55,7 +55,7 @@ final class PreviewTests: XCTestCase {
             try FileManager.default.copyItem(atPath: src.dir + "/" + name, toPath: dst.dir + "/" + name)
         }
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: src.dir + "/metadata")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
         let preview = try await plan.preview()
         XCTAssertEqual(preview.transferBytes, 21)
         XCTAssertEqual(preview.transferFiles, 4)
@@ -100,7 +100,7 @@ final class PreviewTests: XCTestCase {
         let (src, dst) = try pair()
         try write(src.dir + "/new")
         try write(dst.dir + "/stale")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
         let preview = try await plan.preview()
         try write(dst.dir + "/appeared-after-preview")
         do {
@@ -120,12 +120,87 @@ final class PreviewTests: XCTestCase {
         } catch { XCTAssertTrue(error is UserError) }
     }
 
+    func testTransferCannotPickUpUnreviewedFilesEvenAfterTheLastCheck() async throws {
+        for scope in [SyncScope.folder, .selection(["album"])] {
+            for mode in SyncMode.allCases {
+                let (src, dst) = try pair()
+                let from = src.dir + "/album", to = dst.dir + "/album"
+                try createFolder(from)
+                try createFolder(to)
+                try write(from + "/incoming", "approved")
+                try write(to + "/obsolete")
+                try write(from + "/same", "original")
+                try FileManager.default.copyItem(atPath: from + "/same", toPath: to + "/same")
+                let plan = try SyncPlan(from: src, to: dst, mode: mode, scope: scope)
+                let preview = try await plan.preview()
+                XCTAssertFalse(preview.changes.contains { $0.name == "album/same" })
+                XCTAssertEqual(preview.deletions, mode == .mirror ? 1 : 0)
+                let command = try await preview.verifiedCommand()
+
+                // Even a final dry run cannot see changes made in this interval.
+                try write(from + "/late", "not in preview")
+                try write(to + "/new-arrival", "keep")
+                try write(to + "/same", "edited since preview")
+                let result = try await command.run()
+                XCTAssertEqual(result.status, 0, result.err)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: to + "/late"))
+                XCTAssertEqual(try String(contentsOfFile: to + "/new-arrival", encoding: .utf8), "keep")
+                XCTAssertEqual(try String(contentsOfFile: to + "/same", encoding: .utf8), "edited since preview")
+                XCTAssertEqual(try String(contentsOfFile: to + "/incoming", encoding: .utf8), "approved")
+                XCTAssertEqual(FileManager.default.fileExists(atPath: to + "/obsolete"), mode == .update)
+            }
+        }
+    }
+
+    func testConfirmUsesTheReviewEvenIfAnUnchangedFileWasEditedInPlace() async throws {
+        let (src, dst) = try pair()
+        try write(src.dir + "/incoming", "approved")
+        try write(src.dir + "/unrelated", "original")
+        try FileManager.default.copyItem(atPath: src.dir + "/unrelated", toPath: dst.dir + "/unrelated")
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder, checksum: true)
+        let preview = try await plan.preview()
+        XCTAssertFalse(preview.changes.contains { $0.name == "unrelated" })
+        try write(dst.dir + "/unrelated", "saved while reviewing")
+        let store = RecoveryStore(root: URL(fileURLWithPath: try temporaryDirectory() + "/history"))
+        _ = try await transfer(preview, store: store)
+        XCTAssertEqual(try String(contentsOfFile: dst.dir + "/unrelated", encoding: .utf8), "saved while reviewing")
+        XCTAssertEqual(try String(contentsOfFile: dst.dir + "/incoming", encoding: .utf8), "approved")
+        let (point, undo) = try await store.undoPreview(using: [])
+        _ = try await transfer(undo, store: store, undoing: point)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dst.dir + "/incoming"))
+        XCTAssertEqual(try String(contentsOfFile: dst.dir + "/unrelated", encoding: .utf8), "saved while reviewing")
+    }
+
+    func testSelectedAdditionCannotOverwriteANewOccupant() async throws {
+        let (src, dst) = try pair()
+        try write(src.dir + "/incoming", "approved")
+        let plan = try SyncPlan(from: src, to: dst, mode: .update, scope: .selection(["incoming"]))
+        let preview = try await plan.preview()
+        try write(dst.dir + "/incoming", "keep")
+        await assertStale(preview)
+        XCTAssertEqual(try String(contentsOfFile: dst.dir + "/incoming", encoding: .utf8), "keep")
+    }
+
+    func testUnchangedSelectionIsOutsideTheApprovedTransfer() async throws {
+        let (src, dst) = try pair()
+        try write(src.dir + "/approved", "new")
+        try write(src.dir + "/unchanged", "existing")
+        try FileManager.default.copyItem(atPath: src.dir + "/unchanged", toPath: dst.dir + "/unchanged")
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .selection(["approved", "unchanged"]))
+        let preview = try await plan.preview()
+        XCTAssertEqual(preview.changes.map(\.name), ["approved"])
+        try FileManager.default.removeItem(atPath: src.dir + "/unchanged")
+        try await apply(preview)
+        XCTAssertEqual(try String(contentsOfFile: dst.dir + "/approved", encoding: .utf8), "new")
+        XCTAssertEqual(try String(contentsOfFile: dst.dir + "/unchanged", encoding: .utf8), "existing")
+    }
+
     func testEditingOrReplacingTheSameDestinationInvalidatesReview() async throws {
         let (src, dst) = try pair()
         try write(src.dir + "/incoming", "new contents")
         try write(dst.dir + "/incoming", "old")
         try write(dst.dir + "/obsolete", "old")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
         let initial = try await plan.preview()
         try write(dst.dir + "/obsolete", "new")
         let edited = try await plan.preview()
@@ -144,7 +219,7 @@ final class PreviewTests: XCTestCase {
             let (src, dst) = try pair()
             try write(src.dir + "/new", "incoming")
             try write(dst.dir + "/old", "keep")
-            let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+            let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
             let command = try await plan.preview().verifiedCommand()
             let path = swapSource ? src.dir : dst.dir
             try FileManager.default.moveItem(atPath: path, toPath: path + "-previous")
@@ -167,7 +242,7 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(chmod(path, 0), 0)
         defer { _ = chmod(path, 0o600) }
         try XCTSkipIf(access(path, R_OK) == 0, "Requires an unprivileged account.")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
         do {
             _ = try await plan.preview()
             XCTFail("Should stop before deleting anything")
@@ -181,7 +256,7 @@ final class PreviewTests: XCTestCase {
         let date = Date(timeIntervalSince1970: 1_650_000_000)
         try write(path, "abc")
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path)
-        let plan = try SyncPlan(from: src, to: dst, mode: .slurp, scope: .selection(["incoming"]))
+        let plan = try SyncPlan(from: src, to: dst, mode: .update, scope: .selection(["incoming"]))
         let initial = try await plan.preview()
         try write(path, "xyz")
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path)
@@ -196,7 +271,7 @@ final class PreviewTests: XCTestCase {
         let (src, dst) = try pair()
         try write(src.dir + "/Case", "contents")
         try write(dst.dir + "/case", "contents")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
         if pathconf(dst.dir, _PC_CASE_SENSITIVE) == 1 {
             let preview = try await plan.preview()
             XCTAssertEqual(preview.deletions, 1)
@@ -218,10 +293,10 @@ final class PreviewTests: XCTestCase {
         for dir in [src.dir, dst.dir] {
             try FileManager.default.setAttributes([.modificationDate: time], ofItemAtPath: dir + "/doc")
         }
-        let normal = try SyncPlan(from: src, to: dst, mode: .slurp, scope: .selection(["doc"]))
+        let normal = try SyncPlan(from: src, to: dst, mode: .update, scope: .selection(["doc"]))
         let quick = try await normal.preview()
         XCTAssertTrue(quick.changes.isEmpty)
-        let checksummed = try SyncPlan(from: src, to: dst, mode: .slurp, scope: normal.scope, checksum: true)
+        let checksummed = try SyncPlan(from: src, to: dst, mode: .update, scope: normal.scope, checksum: true)
         let preview = try await checksummed.preview()
         XCTAssertEqual(preview.counts[.update], 1)
         try await apply(preview)
@@ -233,7 +308,7 @@ final class PreviewTests: XCTestCase {
         try createFolder(src.dir + "/folder")
         try write(src.dir + "/folder/file")
         try FileManager.default.createSymbolicLink(atPath: src.dir + "/link", withDestinationPath: "folder")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .selection(["link"]))
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .selection(["link"]))
         let preview = try await plan.preview()
         XCTAssertEqual(preview.changes.count, 1)
         XCTAssertEqual(preview.changes.first?.isLink, true)
@@ -248,7 +323,7 @@ final class PreviewTests: XCTestCase {
         try createFolder(src.dir + "/folder")
         try write(src.dir + "/folder/keep", "replacement")
         try FileManager.default.createSymbolicLink(atPath: dst.dir + "/folder", withDestinationPath: outside)
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .folder)
         let preview = try await plan.preview()
         XCTAssertEqual(preview.deletions, 0)
         XCTAssertEqual(preview.replacements, 1)
@@ -260,7 +335,7 @@ final class PreviewTests: XCTestCase {
 
     func testMissingSelectedFileAndUnknownPreviewLinesFailClosed() async throws {
         let (src, dst) = try pair()
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .selection(["vanished"]))
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .selection(["vanished"]))
         do {
             _ = try await plan.preview()
             XCTFail("Missing item should stop preview")
@@ -282,7 +357,7 @@ final class PreviewTests: XCTestCase {
         try createFolder(dst.dir + "/folder")
         try write(dst.dir + "/folder/.hidden")
         try write(dst.dir + "/unselected")
-        let plan = try SyncPlan(from: src, to: dst, mode: .force, scope: .selection(names + ["folder"]))
+        let plan = try SyncPlan(from: src, to: dst, mode: .mirror, scope: .selection(names + ["folder"]))
         let preview = try await plan.preview()
         XCTAssertEqual(preview.deletions, 1)
         XCTAssertEqual(preview.changes.first?.path, "folder/.hidden")

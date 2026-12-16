@@ -25,7 +25,7 @@ struct FileVersion: Equatable, Codable, Sendable {
 }
 
 /// rsync reports deletions by name alone and rounds timestamps in its output.
-/// Keep a stamp per affected entry in the same order as the reviewed changes.
+/// Keep one stamp per affected entry in the order of the supplied paths.
 enum FileVersions: Equatable, Encodable, Sendable {
     case local([FileVersion], folderAccess: String?)
     case remote(String)

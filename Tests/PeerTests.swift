@@ -13,7 +13,7 @@ final class PeerTests: XCTestCase {
         _ = try await Command("/usr/bin/ssh", server + ["mkdir -m 700 \(remote)"]).run().output()
         let bytes = try makeSparseFile(root + "/out/test.db", length: 64 * 1024 * 1024, seed: 0x21)
         let peer = SyncEndpoint(host: host, dir: remote)
-        let push = try SyncPlan(from: .init(dir: root + "/out"), to: peer, mode: .slurp, scope: .folder)
+        let push = try SyncPlan(from: .init(dir: root + "/out"), to: peer, mode: .update, scope: .folder)
         let preview = try await push.preview()
         XCTAssertEqual(preview.transferBytes, Int64(bytes.count))
         try await apply(preview)
@@ -21,7 +21,7 @@ final class PeerTests: XCTestCase {
         let count = try await Command("/usr/bin/ssh", server + [stat]).run().output()
         let blocks = try XCTUnwrap(Int64(count.trimmingCharacters(in: .whitespacesAndNewlines)))
         XCTAssertLessThan(blocks * 512, Int64(bytes.count / 8))
-        let pull = try SyncPlan(from: peer, to: .init(dir: root + "/in"), mode: .force, scope: .selection(["test.db"]))
+        let pull = try SyncPlan(from: peer, to: .init(dir: root + "/in"), mode: .mirror, scope: .selection(["test.db"]))
         try await apply(pull.preview())
         try assertSparseCopy(root + "/in/test.db", bytes: bytes)
     }
@@ -64,7 +64,7 @@ final class PeerTests: XCTestCase {
             // As in a pane, use the filesystem's exact spelling. Creating a
             // URL can decompose accents while a literal manifest preserves them.
             let selected = try await listLocal(source.dir).map(\.name).filter { names.contains($0) }
-            let push = try SyncPlan(from: source, to: peer, mode: .force, scope: .selection(selected))
+            let push = try SyncPlan(from: source, to: peer, mode: .mirror, scope: .selection(selected))
             let preview = try await push.preview()
             XCTAssertEqual(preview.replacements, 1)
             XCTAssertEqual(preview.deletions, 2)
@@ -86,7 +86,7 @@ final class PeerTests: XCTestCase {
             try write(destination.dir + "/unrelated")
             try write(destination.dir + "/#file", "previous local document")
             let returned = after.map(\.name).filter { names.contains($0) }
-            let pull = try SyncPlan(from: peer, to: destination, mode: .slurp, scope: .selection(returned), checksum: true)
+            let pull = try SyncPlan(from: peer, to: destination, mode: .update, scope: .selection(returned), checksum: true)
             let localStore = RecoveryStore(root: URL(fileURLWithPath: root + "/local-recovery"))
             _ = try await transfer(pull.preview(), store: localStore)
             let received = try FileManager.default.contentsOfDirectory(atPath: destination.dir)
@@ -121,7 +121,7 @@ final class PeerTests: XCTestCase {
             let previous = try await host.list(dir + "/folder")
             XCTAssertEqual(previous.map(\.name), [".stale"])
 
-            let stale = try SyncPlan(from: source, to: peer, mode: .force, scope: .folder)
+            let stale = try SyncPlan(from: source, to: peer, mode: .mirror, scope: .folder)
             let approved = try await stale.preview().verifiedCommand()
             _ = try await Command("/usr/bin/ssh", options + [
                 "mv \(dir) \(dir)-previous && mkdir \(dir) && touch \(dir)/protected"

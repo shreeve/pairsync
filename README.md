@@ -48,26 +48,26 @@ Starting with 0.8.2, both installs support **PairSync → Check for Updates…**
 ## Choose what to copy
 
 1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder. Double-click a file to inspect it with **Quick Look**.
-2. Choose **→** or **←**. Check the **Source** and **Destination** labels. Only selections on the source side determine what gets copied.
+2. Choose **→** or **←**. The arrows on **Mirror** and **Update** follow your choice. Check the **Source** and **Destination** labels. Only selections on the source side determine what gets copied.
 3. Click to check or uncheck an item. **Shift-click** selects a range. **⌘-click** toggles another item and **⇧⌘-click** adds a separate range. **All** selects visible entries. A checked folder includes its hidden contents.
-4. Choose **Slurp** or **Force**. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default. Review the endpoints, sizes and proposed changes before confirming the transfer.
+4. Choose **Mirror** or **Update**. Click **?** beside **Preview sync** to compare them. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default. Review the endpoints, sizes and proposed changes before confirming the transfer.
 5. After a verified sync, PairSync clears the source checks. To keep them, enable **Settings → Sync → Keep source items selected after a successful sync**. A cancelled or partial sync leaves them in place.
 
-| Mode | What happens at the destination |
-| --- | --- |
-| **Slurp** | Adds or updates matching paths. Keeps unrelated entries. |
-| **Force** | Mirrors the chosen scope. Deletes extra entries in mirrored folders, including hidden ones. A selection leaves unrelated top-level siblings alone. |
+| Button | Subtitle | What happens at the destination |
+| --- | --- | --- |
+| **= Mirror** | Deletes extras | Makes the destination match the source within the chosen scope. Removes extra items in mirrored folders, including hidden ones. Unselected top-level siblings stay in place. |
+| **+ Update** | Keeps extras | Copies new and changed files while keeping unrelated items. |
 
 **Both modes can overwrite files and replace objects of a different type.** A selected file can replace a folder with the same name. Sync operations bypass the Trash. PairSync saves affected destination items before making changes. Keep a separate backup of anything irreplaceable.
 
 ## Review the preview
 
-In the example above, **Force** would remove two files from `Archive/Artwork`. The unselected `Drafts` folder in Archive stays untouched. To keep both artwork files, cancel and preview **Slurp** instead.
+In the example above, **Mirror** would remove two files from `Archive/Artwork`. The unselected `Drafts` folder in Archive stays untouched. To keep both artwork files, cancel and preview **Update** instead.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="Docs/preview-dark.png">
-    <img src="Docs/preview-light.png" width="730" alt="Force preview from Studio to Archive. Nine changes include deleting Rough sketch.png and Old logo.svg from Artwork.">
+    <img src="Docs/preview-light.png" width="730" alt="Mirror preview from Studio to Archive. Nine changes include deleting Rough sketch.png and Old logo.svg from Artwork.">
   </picture>
 </p>
 
@@ -75,7 +75,8 @@ In the example above, **Force** would remove two files from `Archive/Artwork`. T
 - The list puts **Delete** and **Replace** first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
 - Click the selection count to review the source names. Search and category filters only change the view. Confirming applies the entire preview.
 - By default, rsync compares regular files by size and modification time. Enable **Settings → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
-- PairSync checks the folders and repeats the preview after saving the recovery files. A changed plan or changed affected entries require a new review. It rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
+- Confirming skips a second full preview. PairSync saves recovery files, checks folder identities and metadata for affected entries, and limits the transfer to reviewed paths and their parent folders. Changes to those entries can require a fresh preview. Unlisted files stay out of the transfer, including Mirror deletions.
+- PairSync rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
 - A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.
 
 PairSync uses rsync archive mode for both transfers and recovery. It copies selected symlinks as links, even when double-clicking them opens a folder. Affected file contents are checked by checksum before automatic undo becomes available. Neither operation captures every macOS ACL, extended attribute, resource fork or hard-link relationship.
@@ -124,8 +125,8 @@ Right-click an item to select or remove it. **Move to Trash** applies to individ
 
 | Action | Left → right | Right → left |
 | --- | --- | --- |
-| Preview Force | ⇧⌘F | ⌥⌘F |
-| Preview Slurp | ⇧⌘S | ⌥⌘S |
+| Preview Mirror | ⇧⌘F | ⌥⌘F |
+| Preview Update | ⇧⌘S | ⌥⌘S |
 
 | Browsing | Left pane | Right pane |
 | --- | --- | --- |

@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
 
-/// The archive is sparse. Parents let rsync traverse to an affected leaf
-/// without copying an unchanged sibling. Never infer new paths from a listing.
+/// A single list governs the transfer and its recovery copy. Parents let rsync
+/// traverse to an affected leaf without copying an unchanged sibling.
 struct RecoveryPaths: Codable, Equatable, Sendable {
     let all: [String]
     let added: Set<String>
@@ -24,8 +24,10 @@ struct RecoveryPaths: Codable, Equatable, Sendable {
         rootChanged = changes.contains { $0.name == "." }
     }
 
+    var roots: [String] { all.filter(\.isItemName) }
     var before: [String] { all.filter { !added.contains($0) } }
-    var after: [String] { (rootChanged ? ["."] : []) + all.filter { !removed.contains($0) } }
+    var incoming: [String] { all.filter { !removed.contains($0) } }
+    var after: [String] { (rootChanged ? ["."] : []) + incoming }
 
     func validate() throws {
         let names = Set(all)
@@ -163,7 +165,7 @@ struct RecoveryStore: Sendable {
 
     private func capture(_ preview: SyncPreview) async throws -> RecoveryPoint {
         let target = preview.plan.destination
-        let paths = RecoveryPaths(preview.changes)
+        let paths = preview.paths
         try paths.validate()
         let expected = try preview.folders.id(for: target, source: false)
         let id = UUID(), created = Date()
@@ -176,7 +178,7 @@ struct RecoveryStore: Sendable {
             let before = folder.appending(path: "Before")
             try FileManager.default.createDirectory(at: before, withIntermediateDirectories: false)
             let saved = SyncEndpoint(dir: before.path)
-            let copy = try SyncPlan(from: target, to: saved, mode: .slurp, scope: .recovery(paths.before),
+            let copy = try SyncPlan(from: target, to: saved, mode: .update, scope: .recovery(paths.before),
                                     checksum: true, sparseFiles: preview.plan.sparseFiles)
             let folders = try await copy.validateFolders()
             guard try folders.id(for: target, source: true) == expected else { throw Self.changed }
@@ -216,7 +218,7 @@ struct RecoveryStore: Sendable {
         func verifiedCommand() async throws -> Command {
             if let undo { try await store.verifyUndo(undo, at: preview.plan.destination) }
             try await store.verifyArchive(saved)
-            // The capture can take time. Recheck the reviewed plan last.
+            // A capture can take time. Check the affected entries last.
             return try await preview.verifiedCommand {
                 try withExtendedLifetime(lock) { try store.begin(undoing: undo) }
             }
@@ -231,7 +233,7 @@ struct RecoveryStore: Sendable {
             // Verify the affected bytes even for a quick-comparison sync.
             // Unselected siblings can legitimately differ. A selection also
             // leaves the parent metadata out of its contract.
-            let check = try SyncPlan(from: preview.plan.source, to: target, mode: .force,
+            let check = try SyncPlan(from: preview.plan.source, to: target, mode: .mirror,
                                      scope: .recovery(saved.paths.all), checksum: true, sparseFiles: preview.plan.sparseFiles)
             let remaining = try await check.preview()
             guard remaining.folders == preview.folders,
@@ -283,7 +285,7 @@ struct RecoveryStore: Sendable {
     func undoPreview(using connections: [RemoteHost], sparseFiles: Bool = true) async throws -> (RecoveryPoint, SyncPreview) {
         let point = try lastSync()
         let target = try point.target(using: connections)
-        let plan = try SyncPlan(from: archive(point), to: target, mode: .force,
+        let plan = try SyncPlan(from: archive(point), to: target, mode: .mirror,
                                 scope: .recovery(point.paths.all), checksum: true, sparseFiles: sparseFiles)
         try checkPlacement(plan)
         try await verifyUndo(point, at: target)

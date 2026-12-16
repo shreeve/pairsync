@@ -26,7 +26,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(updates.postponeIfBusy { XCTFail("An idle updater handles its own installation") })
         var completions = [String]()
         ws.left.selectAll()
-        ws.preview(.slurp)
+        ws.preview(.update)
         try await waitFor { !ws.isWorking }
         ws.apply(try XCTUnwrap(ws.review))
         XCTAssertTrue(updates.postponeIfBusy { completions.append(ws.status) })
@@ -62,8 +62,8 @@ final class WorkspaceTests: XCTestCase {
         ws.left.selectAll()
         XCTAssertTrue(ws.left.selection.isEmpty)
         XCTAssertThrowsError(try ws.left.scope())
-        ws.preview(.force)
-        ws.preview(.force, direction: .rightToLeft)
+        ws.preview(.mirror)
+        ws.preview(.mirror, direction: .rightToLeft)
         XCTAssertFalse(ws.isWorking)
         XCTAssertNil(ws.review)
         ws.left.open(old + "/missing")
@@ -113,7 +113,7 @@ final class WorkspaceTests: XCTestCase {
         ws.previewFile(file, on: .left)
         let request = try XCTUnwrap(ws.filePreview)
         XCTAssertTrue(ws.locked)
-        ws.preview(.force)
+        ws.preview(.mirror)
         XCTAssertFalse(ws.isWorking)
         XCTAssertFalse(request.needsConsent)
         let local = try await request.load()
@@ -181,7 +181,7 @@ final class WorkspaceTests: XCTestCase {
         ws.showHidden = false
         XCTAssertTrue(ws.left.selectionNeedsReview)
         XCTAssertThrowsError(try ws.left.scope())
-        ws.preview(.force)
+        ws.preview(.mirror)
         XCTAssertFalse(ws.isWorking)
         XCTAssertNil(ws.review)
         let prompt = try XCTUnwrap(ws.folderPrompt)
@@ -246,7 +246,7 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertTrue(ws.canPreview)
             XCTAssertNil(ws.review)
         }
-        ws.preview(.slurp)
+        ws.preview(.update)
         let stale = try XCTUnwrap(ws.folderPrompt)
         ws.right.refresh()
         try await waitFor { ws.right.isReady }
@@ -256,7 +256,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(ws.isWorking)
         ws.error = nil
         ws.left.selectAll()
-        ws.preview(.slurp)
+        ws.preview(.update)
         XCTAssertNil(ws.folderPrompt)
         try await waitFor { !ws.isWorking }
         XCTAssertEqual(ws.review?.preview.plan.scope, .selection(["café"]))
@@ -274,14 +274,14 @@ final class WorkspaceTests: XCTestCase {
             ws.left.selectAll()
             ws.right.selectAll()
             let left = ws.left.selection, right = ws.right.selection
-            ws.preview(.slurp, direction: .rightToLeft)
+            ws.preview(.update, direction: .rightToLeft)
             try await waitFor { !ws.isWorking }
             ws.apply(try XCTUnwrap(ws.review))
             try await waitFor { !ws.isWorking && ws.left.isReady }
             XCTAssertEqual(ws.status, "Sync completed")
             XCTAssertEqual(ws.left.selection, left)
             XCTAssertEqual(ws.right.selection, keep ? right : [])
-            ws.preview(.slurp)
+            ws.preview(.update)
             if keep {
                 try await waitFor { !ws.isWorking }
                 XCTAssertEqual(ws.review?.preview.changes, [])
@@ -305,7 +305,7 @@ final class WorkspaceTests: XCTestCase {
         defer { ws.stop() }
         XCTAssertFalse(ws.sparseFiles)
         ws.left.selectAll()
-        ws.preview(.slurp)
+        ws.preview(.update)
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review)
         for dryRun in [true, false] {
@@ -337,7 +337,7 @@ final class WorkspaceTests: XCTestCase {
         let original = ws.left.selection
         XCTAssertEqual(original.count, 2)
         for cancel in [true, false] {
-            ws.preview(.slurp)
+            ws.preview(.update)
             try await waitFor { !ws.isWorking }
             ws.apply(try XCTUnwrap(ws.review))
             if cancel { ws.cancel() }
@@ -351,14 +351,14 @@ final class WorkspaceTests: XCTestCase {
         let ws = try await workspace()
         let original = ws.right.endpoint
         ws.right.beginConnection()
-        ws.preview(.force)
+        ws.preview(.mirror)
         XCTAssertFalse(ws.canPreview)
         ws.right.hostInput = "-invalid"
         ws.right.connect()
         XCTAssertEqual(ws.right.connectError?.reason, .address)
         ws.right.hostInput = "valid"
         XCTAssertNil(ws.right.connectError)
-        ws.preview(.slurp, direction: .rightToLeft)
+        ws.preview(.update, direction: .rightToLeft)
         XCTAssertFalse(ws.isWorking)
         XCTAssertFalse(ws.canPreview)
         ws.right.cancelConnect()
@@ -374,7 +374,7 @@ final class WorkspaceTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked)
         ws.left.refresh()
         try await waitFor { ws.left.isReady }
-        ws.preview(.slurp)
+        ws.preview(.update)
         ws.confirmFolder(try XCTUnwrap(ws.folderPrompt))
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
@@ -394,7 +394,7 @@ final class WorkspaceTests: XCTestCase {
     func testUndoRequiresReviewAfterNavigationAndRefreshesOnlyOriginalDestination() async throws {
         let ws = try await workspace()
         let target = ws.right.path
-        ws.preview(.force)
+        ws.preview(.mirror)
         ws.confirmFolder(try XCTUnwrap(ws.folderPrompt))
         try await waitFor { !ws.isWorking }
         XCTAssertFalse(ws.hasUndo)
@@ -431,7 +431,7 @@ final class WorkspaceTests: XCTestCase {
 
     func testCancellationBeforeCopyKeepsOriginalAndNoUndo() async throws {
         let ws = try await workspace()
-        ws.preview(.force)
+        ws.preview(.mirror)
         ws.confirmFolder(try XCTUnwrap(ws.folderPrompt))
         try await waitFor { !ws.isWorking }
         ws.apply(try XCTUnwrap(ws.review))
@@ -446,7 +446,7 @@ final class WorkspaceTests: XCTestCase {
 
     func testBackupFailureDoesNotStartTransfer() async throws {
         let ws = try await workspace()
-        ws.preview(.force)
+        ws.preview(.mirror)
         ws.confirmFolder(try XCTUnwrap(ws.folderPrompt))
         try await waitFor { !ws.isWorking }
         let approval = try XCTUnwrap(ws.review)
@@ -462,7 +462,7 @@ final class WorkspaceTests: XCTestCase {
     func testLaterEditBetweenUndoPreviewAndConfirmationIsPreserved() async throws {
         let ws = try await workspace()
         ws.left.selectAll()
-        ws.preview(.slurp)
+        ws.preview(.update)
         try await waitFor { !ws.isWorking }
         ws.apply(try XCTUnwrap(ws.review))
         try await waitFor { !ws.isWorking && ws.right.isReady }
@@ -483,17 +483,17 @@ final class WorkspaceTests: XCTestCase {
         ws.chooseDirection(.leftToRight)
         XCTAssertEqual(ws.direction, .leftToRight)
         ws.left.selectAll()
-        ws.preview(.force, direction: .rightToLeft)
+        ws.preview(.mirror, direction: .rightToLeft)
         let prompt = try XCTUnwrap(ws.folderPrompt)
         XCTAssertEqual(prompt.plan.source, ws.right.endpoint)
         XCTAssertEqual(prompt.plan.destination, ws.left.endpoint)
         XCTAssertFalse(ws.isWorking)
         ws.confirmFolder(prompt)
-        ws.preview(.slurp, direction: .leftToRight)
+        ws.preview(.update, direction: .leftToRight)
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
         XCTAssertEqual(review.preview.plan.direction, .rightToLeft)
-        XCTAssertEqual(review.preview.plan.mode, .force)
+        XCTAssertEqual(review.preview.plan.mode, .mirror)
         XCTAssertEqual(review.preview.plan.scope, .folder)
         XCTAssertEqual(review.preview.deletions, 2)
         ws.chooseDirection(.leftToRight)
@@ -505,10 +505,10 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: ws.left.path + "/stale"))
     }
 
-    func testSelectedForceRequiresConfirmationAndKeepsOtherFiles() async throws {
+    func testSelectedMirrorRequiresConfirmationAndKeepsOtherFiles() async throws {
         let ws = try await workspace()
         ws.left.selectAll()
-        ws.preview(.force)
+        ws.preview(.mirror)
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
         XCTAssertEqual(review.preview.plan.scope, .selection(["café"]))
@@ -528,7 +528,7 @@ final class WorkspaceTests: XCTestCase {
 
     func testRefreshInvalidatesConfirmationEvenAtSamePath() async throws {
         let ws = try await workspace()
-        ws.preview(.force)
+        ws.preview(.mirror)
         ws.confirmFolder(try XCTUnwrap(ws.folderPrompt))
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review)
@@ -542,11 +542,11 @@ final class WorkspaceTests: XCTestCase {
 
     func testCancellingPreviewKeepsLockUntilCleanup() async throws {
         let ws = try await workspace()
-        ws.preview(.force)
+        ws.preview(.mirror)
         ws.confirmFolder(try XCTUnwrap(ws.folderPrompt))
         ws.cancel()
         XCTAssertEqual(ws.activity, .stopping)
-        ws.preview(.slurp)
+        ws.preview(.update)
         XCTAssertEqual(ws.activity, .stopping)
         try await waitFor { !ws.isWorking }
         XCTAssertEqual(ws.status, "Preview cancelled")

@@ -56,8 +56,8 @@ struct SettingsSheet: View {
                 Section("Keyboard shortcuts") {
                     Grid(alignment: .leading, horizontalSpacing: 32, verticalSpacing: 6) {
                         GridRow { Text(""); Text("Left → right"); Text("Right → left") }.foregroundStyle(.secondary)
-                        shortcuts("Preview Force", "⇧⌘F", "⌥⌘F")
-                        shortcuts("Preview Slurp", "⇧⌘S", "⌥⌘S")
+                        shortcuts("Preview Mirror", "⇧⌘F", "⌥⌘F")
+                        shortcuts("Preview Update", "⇧⌘S", "⌥⌘S")
                         GridRow { Text(""); Text("Left pane"); Text("Right pane") }.foregroundStyle(.secondary)
                         shortcuts("Focus pane", "⌘1", "⌘2")
                         shortcuts("SSH", "⇧⌘K", "⌥⌘K")

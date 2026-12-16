@@ -176,13 +176,13 @@ final class RemoteTests: XCTestCase {
         let listed = try await host.list(root + "/r/x[1]")
         XCTAssertEqual(listed.map(\.name), [])
         let push = try SyncPlan(from: .init(dir: root + "/local"), to: .init(host: host, dir: root + "/r/x[1]"),
-                                mode: .force, scope: .folder)
+                                mode: .mirror, scope: .folder)
         try await apply(push.preview())
         XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/r/x[1]/new"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/r/x1/in-x1"))
 
         let pull = try SyncPlan(from: .init(host: host, dir: root + "/r"), to: .init(dir: root + "/back"),
-                                mode: .slurp, scope: .selection(["star*"]))
+                                mode: .update, scope: .selection(["star*"]))
         try await apply(pull.preview())
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root + "/back"), ["star*"])
     }
@@ -212,7 +212,7 @@ final class RemoteTests: XCTestCase {
                 let peer = SyncEndpoint(host: host, dir: dir)
                 let listed = try await host.list(dir)
                 XCTAssertTrue(listed.isEmpty, name)
-                let push = try SyncPlan(from: source, to: peer, mode: .force, scope: .folder)
+                let push = try SyncPlan(from: source, to: peer, mode: .mirror, scope: .folder)
                 try await apply(push.preview())
                 XCTAssertEqual(try String(contentsOfFile: dir + "/new", encoding: .utf8), "contents")
                 for sibling in ["x1", "starfish", "whats", "linebreak"] {
@@ -268,7 +268,7 @@ final class RemoteTests: XCTestCase {
         try createFolder(remote.dir)
         try write(source.dir + "/file", "new")
         try write(remote.dir + "/old")
-        let plan = try SyncPlan(from: source, to: remote, mode: .force, scope: .folder)
+        let plan = try SyncPlan(from: source, to: remote, mode: .mirror, scope: .folder)
         let command = try await plan.preview().verifiedCommand()
         try FileManager.default.moveItem(atPath: remote.dir, toPath: root + "/original")
         try createFolder(remote.dir)
@@ -337,19 +337,48 @@ final class RemoteTests: XCTestCase {
         try write(root + "/local/sub dir/café's.txt", "hi")
 
         let remote = SyncEndpoint(host: host, dir: root + "/remote")
-        let push = try SyncPlan(from: .init(dir: root + "/local"), to: remote, mode: .force, scope: .folder)
+        let push = try SyncPlan(from: .init(dir: root + "/local"), to: remote, mode: .mirror, scope: .folder)
         let preview = try await push.preview()
         XCTAssertEqual(preview.deletions, 1)
         try await apply(preview)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/remote/sub dir/café's.txt"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/remote/stale"))
 
-        let pull = try SyncPlan(from: remote, to: .init(dir: root + "/back"), mode: .slurp, scope: .selection(["sub dir"]))
+        let pull = try SyncPlan(from: remote, to: .init(dir: root + "/back"), mode: .update, scope: .selection(["sub dir"]))
         try await apply(pull.preview())
         XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/back/sub dir/café's.txt"))
     }
 
-    func testSelectedForceScopesAndReplacementsWithBothServers() async throws {
+    func testRemoteMirrorOnlyAppliesReviewedNamesWithBothServers() async throws {
+        var host = try await connect()
+        for binary in [host.rsync, .system] {
+            host.rsync = binary
+            for push in [true, false] {
+                let root = try temporaryDirectory()
+                try createFolder(root + "/src/photos/trip")
+                try createFolder(root + "/dst/photos/trip")
+                try write(root + "/src/photos/trip/new*", "approved")
+                try write(root + "/dst/photos/trip/old?")
+                let source = SyncEndpoint(host: push ? nil : host, dir: root + "/src")
+                let destination = SyncEndpoint(host: push ? host : nil, dir: root + "/dst")
+                let plan = try SyncPlan(from: source, to: destination, mode: .mirror, scope: .selection(["photos"]))
+                let preview = try await plan.preview()
+                XCTAssertEqual(preview.deletions, 1)
+                let command = try await preview.verifiedCommand()
+                try write(root + "/src/photos/trip/newer")
+                try write(root + "/dst/photos/trip/old2", "keep")
+                try write(root + "/dst/photos/.hidden", "keep")
+                _ = try await command.run().output()
+                let target = destination.dir + "/photos"
+                XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: target + "/trip")), ["new*", "old2"])
+                XCTAssertEqual(try String(contentsOfFile: target + "/trip/new*", encoding: .utf8), "approved")
+                XCTAssertEqual(try String(contentsOfFile: target + "/trip/old2", encoding: .utf8), "keep")
+                XCTAssertEqual(try String(contentsOfFile: target + "/.hidden", encoding: .utf8), "keep")
+            }
+        }
+    }
+
+    func testSelectedMirrorScopesAndReplacementsWithBothServers() async throws {
         var host = try await connect()
         for binary in [host.rsync, .system] {
             host.rsync = binary
@@ -367,7 +396,7 @@ final class RemoteTests: XCTestCase {
                 try write(root + "/dst/conflict/old")
                 let source = SyncEndpoint(host: push ? nil : host, dir: root + "/src")
                 let destination = SyncEndpoint(host: push ? host : nil, dir: root + "/dst")
-                let plan = try SyncPlan(from: source, to: destination, mode: .force, scope: .selection(names))
+                let plan = try SyncPlan(from: source, to: destination, mode: .mirror, scope: .selection(names))
                 let preview = try await plan.preview()
                 XCTAssertEqual(preview.replacements, 1)
                 XCTAssertEqual(preview.deletions, 2)

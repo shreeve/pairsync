@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class SyncPlanTests: XCTestCase {
     func testExplicitScopeAndComparison() throws {
-        let folder = try SyncPlan(from: .init(dir: "/src"), to: .init(dir: "/dst/"), mode: .force, scope: .folder)
+        let folder = try SyncPlan(from: .init(dir: "/src"), to: .init(dir: "/dst/"), mode: .mirror, scope: .folder)
         let preview = folder.command(dryRun: true)
         XCTAssertNil(preview.input)
         XCTAssertEqual(preview.arguments.suffix(2), ["/src/", "/dst/"])
@@ -17,7 +17,7 @@ final class SyncPlanTests: XCTestCase {
         XCTAssertTrue(transfer.arguments.contains("-S"))
         XCTAssertFalse(transfer.arguments.contains("--dry-run"))
 
-        let selection = try SyncPlan(from: .init(dir: "/src"), to: .init(dir: "/dst"), mode: .slurp,
+        let selection = try SyncPlan(from: .init(dir: "/src"), to: .init(dir: "/dst"), mode: .update,
                                      scope: .selection(["x", "y z", "new\nline", "#123"]), checksum: true)
         let selected = selection.command(dryRun: true)
         XCTAssertTrue(selected.arguments.contains("--checksum"))
@@ -33,22 +33,22 @@ final class SyncPlanTests: XCTestCase {
         let host = try XCTUnwrap(RemoteHost("me@server"))
         let remote = SyncEndpoint(host: host, dir: "/srv/app")
         let local = SyncEndpoint(dir: "/tmp")
-        let args = try SyncPlan(from: remote, to: local, mode: .slurp, scope: .selection(["log"])).command(dryRun: true).arguments
+        let args = try SyncPlan(from: remote, to: local, mode: .update, scope: .selection(["log"])).command(dryRun: true).arguments
         XCTAssertTrue(args.contains(host.ssh.rsh))
         XCTAssertEqual(args.suffix(2), ["me@server:./", "/tmp/"])
         XCTAssertTrue(args.contains { $0.hasPrefix("--rsync-path=") && $0.hasSuffix("'/srv/app' rsync") })
-        XCTAssertThrowsError(try SyncPlan(from: remote, to: remote, mode: .slurp, scope: .folder))
-        XCTAssertThrowsError(try SyncPlan(from: remote, to: .init(dir: "/"), mode: .force, scope: .folder))
+        XCTAssertThrowsError(try SyncPlan(from: remote, to: remote, mode: .update, scope: .folder))
+        XCTAssertThrowsError(try SyncPlan(from: remote, to: .init(dir: "/"), mode: .mirror, scope: .folder))
         let path = "/srv/a b/'/x[1]/star*?\\\n"
         XCTAssertTrue(host.rsyncOptions(in: path).contains { $0.contains(shellQuote(path)) })
     }
 
     func testInvalidSelectionNeverBroadensToFolder() {
         for names in [[], [""], ["."], [".."], ["/full/path"], ["x/y"], ["a\0b"], ["a", "a"]] {
-            XCTAssertThrowsError(try SyncPlan(from: .init(dir: "/a"), to: .init(dir: "/b"), mode: .force, scope: .selection(names)))
+            XCTAssertThrowsError(try SyncPlan(from: .init(dir: "/a"), to: .init(dir: "/b"), mode: .mirror, scope: .selection(names)))
         }
         for dir in ["", "relative", "/a/../b", "/bad\0name"] {
-            XCTAssertThrowsError(try SyncPlan(from: .init(dir: dir), to: .init(dir: "/b"), mode: .force, scope: .folder))
+            XCTAssertThrowsError(try SyncPlan(from: .init(dir: dir), to: .init(dir: "/b"), mode: .mirror, scope: .folder))
         }
     }
 
@@ -98,7 +98,7 @@ final class SyncPlanTests: XCTestCase {
         let alias = root + "/aliases/link"
         try FileManager.default.createSymbolicLink(atPath: alias, withDestinationPath: root + "/real")
         for dir in ["/real", "/aliases"] {
-            let plan = try SyncPlan(from: .init(dir: alias + "/inner"), to: .init(dir: root + dir), mode: .force, scope: .folder)
+            let plan = try SyncPlan(from: .init(dir: alias + "/inner"), to: .init(dir: root + dir), mode: .mirror, scope: .folder)
             await assertBlocked(plan)
         }
     }

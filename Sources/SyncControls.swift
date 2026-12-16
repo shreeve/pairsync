@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SyncControls: View {
     @Environment(Workspace.self) private var workspace
+    @State private var showingComparison = false
     let focus: WorkspaceFocusBinding
 
     var body: some View {
@@ -25,15 +26,29 @@ struct SyncControls: View {
             Divider()
 
             VStack(spacing: 10) {
-                Text("Preview sync").font(.subheadline.weight(.semibold))
+                HStack(spacing: 3) {
+                    Text("Preview sync").font(.subheadline.weight(.semibold))
+                    Button { showingComparison.toggle() } label: {
+                        Image(systemName: "questionmark.circle")
+                            .frame(width: 18, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(showingComparison ? .cancelAction : nil)
+                    .accessibilityLabel("Compare Mirror and Update")
+                    .accessibilityIdentifier("sync.compare")
+                    .help("Compare Mirror and Update")
+                    .popover(isPresented: $showingComparison) { SyncModeComparison() }
+                }
                 ForEach(SyncMode.allCases, id: \.self) { mode in
                     Button { workspace.preview(mode) } label: {
                         VStack(spacing: 5) {
                             Image(systemName: mode.icon)
-                                .font(.title2)
+                                .font(.title2.weight(.semibold))
+                                .frame(height: 20)
                                 .foregroundStyle(mode.tint)
                             Text("\(mode.rawValue) \(workspace.direction.arrow)").font(.body.weight(.semibold))
-                            Text(mode == .force ? "Mirror" : "Update")
+                            Text(mode.subtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -41,7 +56,7 @@ struct SyncControls: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Preview \(mode.rawValue) \(workspace.direction.label)")
+                    .accessibilityLabel("Preview \(mode.rawValue). \(workspace.direction.label). \(mode.subtitle).")
                     .accessibilityIdentifier("preview.\(mode.rawValue)")
                     .accessibilityHint(mode.description)
                     .focused(focus, equals: .preview(mode))
@@ -57,6 +72,38 @@ struct SyncControls: View {
             }
         }
         .frame(width: 102)
+    }
+}
+
+struct SyncModeComparison: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 20) {
+                ForEach(SyncMode.allCases, id: \.self) { mode in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label {
+                            Text(mode.rawValue)
+                        } icon: {
+                            Image(systemName: mode.icon).foregroundStyle(mode.tint)
+                        }
+                        .font(.headline)
+                        Text(mode.description)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("compare.\(mode.rawValue)")
+                }
+            }
+            Divider()
+            Text("Both can overwrite matching files, even newer ones. You’ll review the changes before copying.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("compare.warning")
+        }
+        .padding(18)
+        .frame(width: 408)
     }
 }
 
@@ -80,13 +127,14 @@ struct FolderPromptView: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
-            if plan.mode == .force {
-                Label("Force can overwrite files and delete extra items at the destination, bypassing the Trash.",
+            if plan.mode == .mirror {
+                Label("Mirror can overwrite files and delete extra items at the destination, bypassing the Trash.",
                       systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
                     .accessibilityIdentifier("folder.warning")
             } else {
-                Text("Slurp can overwrite matching files. It keeps unrelated items at the destination.")
+                Text("Update can overwrite matching files. It keeps unrelated items at the destination.")
+                    .accessibilityIdentifier("folder.warning")
             }
             HStack {
                 Text("You’ll review the changes first.").font(.callout).foregroundStyle(.secondary)

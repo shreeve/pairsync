@@ -70,6 +70,7 @@ struct SyncPreview: Equatable, Sendable {
     /// or delta matching. Filters never change this approved total.
     let transferBytes: Int64
     let transferFiles: Int
+    let paths: RecoveryPaths
     let sourceVersions: FileVersions
     let destinationVersions: FileVersions
 
@@ -81,20 +82,46 @@ struct SyncPreview: Equatable, Sendable {
         return "\(transferBytes.formattedFileSize) in \(count)"
     }
 
-    /// Recheck both identities and the itemized changes. The same paths can point
-    /// at different folders between review and confirmation, even without navigation.
+    /// Check identities and metadata for the approved entries without asking
+    /// rsync to enumerate and compare the trees a second time.
     func verifiedCommand(beforeTransfer: (@Sendable () throws -> Void)? = nil) async throws -> Command {
         guard !changes.isEmpty else { throw UserError("There are no changes to apply.") }
         let reportProgress = transferBytes > 0 ? await RsyncProgress.supported.value : false
-        guard try await plan.preview() == self, try await plan.validateFolders() == folders else {
+        // No parent stamp protects a top-level addition in a selection or Undo.
+        if plan.scope != .folder, !paths.rootChanged,
+           !(try await plan.destination.existingPaths(paths.added.filter(\.isItemName))).isEmpty {
+            throw UserError("A new item appeared at the destination. Review a new preview before syncing.")
+        }
+        let current = try await plan.versions(of: paths)
+        guard current.source == sourceVersions, current.destination == destinationVersions,
+              try await plan.validateFolders(reviewed: paths) == folders else {
             throw UserError("The folders or proposed changes have changed. Review a new preview before syncing.")
         }
         return plan.command(dryRun: false, deletionLimit: deletions, folders: folders,
-                            reportProgress: reportProgress, beforeTransfer: beforeTransfer)
+                            reportProgress: reportProgress, reviewed: paths, beforeTransfer: beforeTransfer)
+    }
+}
+
+private extension SyncEndpoint {
+    func existingPaths(_ names: [String]) async throws -> Set<String> {
+        if let host { return try await host.paths(names, in: dir, matching: .existing) }
+        return try Set(names.filter { name in
+            try Task.checkCancellation()
+            return try FileID.read(dir.withSlash + name) != nil
+        })
     }
 }
 
 extension SyncPlan {
+    fileprivate func versions(of paths: RecoveryPaths) async throws -> (source: FileVersions, destination: FileVersions) {
+        // Parent stamps catch a new occupant of a previously absent path.
+        // Selections omit the root so unrelated siblings can change freely.
+        let root = scope == .folder || paths.rootChanged ? ["."] : []
+        async let incoming = FileVersions(root + paths.incoming, at: source)
+        async let outgoing = FileVersions(root + paths.before, at: destination)
+        return try await (incoming, outgoing)
+    }
+
     func preview() async throws -> SyncPreview {
         try requireRsync()
         let folders = try await validateFolders()
@@ -105,11 +132,15 @@ extension SyncPlan {
         var newDirectories = Set<String>()
         var names = DestinationNames(directory: destination)
         let allowed: Set<String>? = if case .recovery(let paths) = scope { Set(paths) } else { nil }
+        let selected: Set<String>? = if case .selection(let items) = scope { Set(items) } else { nil }
         for line in output.split(separator: "\n") {
             try Task.checkCancellation()
             let change = try FileChange(line)
             if let allowed, change.name != ".", !allowed.contains(change.name) {
                 throw UserError("Recovery stopped because rsync included an unexpected path, “\(change.displayPath)”.")
+            }
+            if let selected, change.name != ".", !selected.contains(change.name.firstComponent) {
+                throw UserError("The preview included an unselected path, “\(change.displayPath)”. Refresh the folder.")
             }
             // openrsync can report the same deletion twice for a type replacement.
             if change.kind == .delete, !deleted.insert(change.path).inserted { continue }
@@ -127,15 +158,7 @@ extension SyncPlan {
             if newDirectories.contains((name as NSString).deletingLastPathComponent) { return nil }
             return name
         }
-        let existing: Set<String>
-        if let host = destination.host {
-            existing = try await host.paths(candidates, in: destination.dir, matching: .existing)
-        } else {
-            existing = try Set(candidates.filter { path in
-                try Task.checkCancellation()
-                return try FileID.read(destination.dir.withSlash + path) != nil
-            })
-        }
+        let existing = try await destination.existingPaths(candidates)
         var counts: [FileChange.Kind: Int] = [:]
         var bytes: Int64 = 0, files = 0
         for i in changes.indices {
@@ -156,12 +179,10 @@ extension SyncPlan {
         // Surface destructive operations first, even when rsync reports them last.
         let groups = Dictionary(grouping: changes, by: \.kind)
         let ordered = FileChange.Kind.allCases.flatMap { groups[$0] ?? [] }
-        let incoming = ordered.compactMap { $0.kind == .delete ? nil : $0.name }
-        let outgoing = ordered.compactMap { $0.kind == .add ? nil : $0.name }
-        async let sourceVersions = FileVersions(incoming, at: source)
-        async let destinationVersions = FileVersions(outgoing, at: destination)
-        return try await SyncPreview(plan: self, folders: folders, changes: ordered, counts: counts,
-                                     transferBytes: bytes, transferFiles: files,
-                                     sourceVersions: sourceVersions, destinationVersions: destinationVersions)
+        let paths = RecoveryPaths(ordered)
+        let stamps = try await versions(of: paths)
+        return SyncPreview(plan: self, folders: folders, changes: ordered, counts: counts,
+                           transferBytes: bytes, transferFiles: files, paths: paths,
+                           sourceVersions: stamps.source, destinationVersions: stamps.destination)
     }
 }

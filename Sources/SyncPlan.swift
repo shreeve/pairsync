@@ -1,19 +1,21 @@
 import Foundation
 
 enum SyncMode: String, CaseIterable, Sendable {
-    case force = "Force"
-    case slurp = "Slurp"
+    case mirror = "Mirror"
+    case update = "Update"
+
+    var icon: String { self == .mirror ? "equal" : "plus" }
+    var subtitle: String { self == .mirror ? "Deletes extras" : "Keeps extras" }
 
     var description: String {
         switch self {
-        case .force: "Mirror the chosen items. Delete extra files in mirrored folders."
-        case .slurp: "Update matching paths and keep unrelated destination files."
+        case .mirror: "Makes the destination match the source. Deletes extra items in the folders you mirror."
+        case .update: "Copies new and changed files. Keeps unrelated items at the destination."
         }
     }
 
-    var icon: String { self == .force ? "arrow.triangle.2.circlepath" : "square.and.arrow.down" }
     var rsyncFlags: [String] {
-        self == .force ? ["-haz", "--delete", "--force"] : ["-haz"]
+        self == .mirror ? ["-haz", "--delete", "--force"] : ["-haz"]
     }
 }
 
@@ -74,7 +76,7 @@ struct SyncPlan: Equatable, Sendable {
         }
         switch scope {
         case .folder:
-            if mode == .force && destination.dir == "/" {
+            if mode == .mirror && destination.dir == "/" {
                 throw UserError("Can't mirror an entire folder to the filesystem root.")
             }
         case .selection(let names):
@@ -82,7 +84,7 @@ struct SyncPlan: Equatable, Sendable {
                 throw UserError("The selection is invalid. Refresh the source and select the items again.")
             }
         case .recovery(let paths):
-            guard paths.allSatisfy(\.isRelativeItemPath), mode != .force || destination.dir != "/" else {
+            guard paths.allSatisfy(\.isRelativeItemPath), mode != .mirror || destination.dir != "/" else {
                 throw UserError("Invalid recovery paths. Inspect the saved files in Finder.")
             }
         }
@@ -96,15 +98,16 @@ struct SyncPlan: Equatable, Sendable {
     }
 
     var isUndo: Bool {
-        if case .recovery = scope { return mode == .force }
+        if case .recovery = scope { return mode == .mirror }
         return false
     }
 
     var title: String { isUndo ? "Undo Last Sync" : "\(mode.rawValue) \(direction.arrow) \(scope.label)" }
 
-    /// The preview and transfer use the same manifest, comparison and deletion scope.
+    /// Preview the requested scope. A confirmed transfer narrows it to the
+    /// reviewed paths and the parents needed to reach them.
     func command(dryRun: Bool, deletionLimit: Int = 0, folders: FolderPair? = nil,
-                 reportProgress: Bool = false,
+                 reportProgress: Bool = false, reviewed: RecoveryPaths? = nil,
                  beforeTransfer: (@Sendable () throws -> Void)? = nil) -> Command {
         var args = mode.rsyncFlags + ["--itemize-changes", "--out-format=PS|%i|%l|%M|%n"]
         if checksum { args.append("--checksum") }
@@ -115,27 +118,40 @@ struct SyncPlan: Equatable, Sendable {
             args += ["--dry-run", "--itemize-changes"]
         } else {
             if reportProgress { args += RsyncProgress.options }
-            if mode == .force { args.append("--max-delete=\(deletionLimit)") }
+            if mode == .mirror { args.append("--max-delete=\(deletionLimit)") }
         }
         let remote = source.host != nil ? source : destination
         if let host = remote.host { args += host.rsyncOptions(in: remote.dir, matching: folders?.remoteID) }
-        var input: Data?
-        switch scope {
-        case .folder:
-            break
-        case .selection(let names):
+        let input: Data?
+        var manifest: Command.FileArgument?
+        switch (scope, reviewed?.all) {
+        case (.selection(let names), _):
             // --files-from changes -a's recursion default. Prefix ./ to protect
             // leading # and ; from comment parsing. Don't sync the parent metadata.
-            args += ["-r", "--no-relative", "--from0", "--files-from=-"]
-            input = names.lazy.map { "./" + $0 }.nulDelimited
-        case .recovery(let paths):
-            // Only listed names may travel in either direction. Exclusion also
-            // protects every unlisted item from --delete during an undo.
+            args += ["-r", "--no-relative", "--from0"]
+            let roots = (reviewed?.roots ?? names).lazy.map { "./" + $0 }.nulDelimited
+            // --files-from already limits the top level. Repeating those
+            // names as filter rules would cost a linear search per file.
+            let children = reviewed?.all.lazy.filter { !$0.isItemName }.map(\.rsyncInclusionRule).nulDelimited
+            if let children, !children.isEmpty {
+                manifest = ("--files-from=", roots)
+                args.append("--include-from=-")
+                input = children
+            } else {
+                args.append("--files-from=-")
+                input = roots
+            }
+            if reviewed != nil { args.append("--exclude=/*/**") }
+        case (.folder, nil):
+            input = nil
+        case (_, let included?), (.recovery(let included), nil):
+            // A deletion count alone can't protect a new arrival. The same
+            // anchored rules limit the sender and protect unlisted receiver paths.
             args += ["--from0", "--include-from=-", "--exclude=*"]
-            input = paths.lazy.map(\.rsyncInclusionRule).nulDelimited
+            input = included.lazy.map(\.rsyncInclusionRule).nulDelimited
         }
         args += [source.rsyncPath, destination.rsyncPath]
-        return Command(rsyncTool, args, input: input) {
+        return Command(rsyncTool, args, input: input, fileArgument: manifest) {
             // Recheck after preparing stdin, immediately before spawning rsync.
             try folders?.checkLocalFolders(of: self)
             try beforeTransfer?()
