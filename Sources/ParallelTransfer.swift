@@ -16,7 +16,7 @@ extension SyncPreview {
 extension RecoveryStore.PreparedSync {
     /// Keep the lock and the previous Undo pointer throughout speculation.
     /// After the first publish attempt there is no retry or transport fallback.
-    func runTransfer(accelerated: Bool, minimum: Int64 = 256 << 20,
+    func runTransfer(accelerated: Bool, minimum: Int64 = 256 << 20, whisk: String? = nil,
                      willApply: @Sendable (Command, Int64) async throws -> Void,
                      notice: @Sendable (String) async -> Void = { _ in },
                      progress: @escaping @Sendable (Int64, String) async -> Void = { _, _ in },
@@ -26,19 +26,26 @@ extension RecoveryStore.PreparedSync {
             _ = try await verifiedCommand()
             let stage = ParallelStage(preview: preview, journal: stageJournal)
             try await stage.retireInterruptedCopy()
+            let engine = await WhiskTransfer.available(whisk, host: host)
             var entries = [ParallelStage.Entry]()
             var completed: Int64 = 0
             var channelLimit = 4
             do {
                 for candidate in candidates {
                     try Task.checkCancellation()
-                    guard let entry = try await stage.prepare(candidate) else { continue }
+                    guard let entry = try await stage.prepare(candidate, usingWhisk: engine != nil) else { continue }
                     let offset = completed
                     let channels = min(channelLimit, candidate.size >= 256 << 20 ? 4 : candidate.size >= 64 << 20 ? 2 : 1)
                     let start = ContinuousClock.now
-                    await notice("Staging \(candidate.displayPath) over \(channels) SFTP channels")
-                    try await SFTP.copy(entry.file, host: host, channels: channels) { bytes in
+                    let update: @Sendable (Int64) async -> Void = { bytes in
                         await progress(offset + bytes, candidate.displayPath)
+                    }
+                    if let engine {
+                        await notice("Staging \(candidate.displayPath) with Whisk over Thunderbolt")
+                        try await engine.copy(entry.file, sourceID: entry.sourceID, progress: update)
+                    } else {
+                        await notice("Staging \(candidate.displayPath) over \(channels) SFTP channels")
+                        try await SFTP.copy(entry.file, host: host, channels: channels, progress: update)
                     }
                     // Avoid paying for four new logins on every file over
                     // a slow link. All channels share a single range queue.
@@ -51,7 +58,7 @@ extension RecoveryStore.PreparedSync {
             } catch {
                 if stage.recorded { try await stage.discard() }
                 try Task.checkCancellation()
-                await notice("Parallel copy unavailable. Rechecking the preview before using rsync.")
+                await notice("Acceleration unavailable (\(error.localizedDescription)). Rechecking the preview before using rsync.")
                 entries.removeAll()
             }
             if !entries.isEmpty {
@@ -105,6 +112,8 @@ private struct ParallelStage: Sendable {
         let file: SFTP.File
         let token: String
         let record: [String]
+        let sourceID: String
+        let usingWhisk: Bool
     }
 
     // Both Macs run the same fixed helpers. Pass even awkward file names as
@@ -125,7 +134,7 @@ private struct ParallelStage: Sendable {
                        input: input, beforeLaunch: beforeLaunch)
     }
 
-    func prepare(_ change: FileChange) async throws -> Entry? {
+    func prepare(_ change: FileChange, usingWhisk: Bool) async throws -> Entry? {
         let answer = try await command(source, Self.probe, [change.name, String(change.size)]).run().output()
         if answer == "skip" { return nil }
         let info = answer.components(separatedBy: ":")
@@ -133,7 +142,7 @@ private struct ParallelStage: Sendable {
               info.allSatisfy({ Int64($0) != nil }) else { throw UserError("Unexpected file attributes.") }
         if !recorded { try Data(id.uuidString.utf8).write(to: journal, options: .atomic) }
         let token = UUID().uuidString
-        let made = try await command(target, Self.create, [token, String(change.size)]).run().output()
+        let made = try await command(target, Self.create, [token, String(change.size), usingWhisk ? "whisk" : "sftp"]).run().output()
         let upload = source.host == nil
         let original = source.dir.withSlash + change.name
         let path = root + "/" + token
@@ -142,13 +151,21 @@ private struct ParallelStage: Sendable {
                              localID: upload ? info.prefix(2).joined(separator: ":") : made,
                              sparse: preview.plan.sparseFiles)
         return Entry(name: change.name, file: file, token: token,
-                     record: [change.name, token, made, String(change.size)] + info.dropFirst(2))
+                     record: [change.name, token, made, String(change.size)] + info.dropFirst(2),
+                     sourceID: info.prefix(2).joined(separator: ":"), usingWhisk: usingWhisk)
     }
 
     func seal(_ entry: Entry) async throws -> Entry {
-        let stamp = try await command(target, Self.seal, [entry.token]).run().output()
-        guard !stamp.isEmpty else { throw UserError("Can't verify the staged file.") }
-        return Entry(name: entry.name, file: entry.file, token: entry.token, record: entry.record + [stamp])
+        var record = entry.record
+        let fields = [entry.token, record[2], record[3], entry.usingWhisk ? "whisk" : "sftp"]
+        let stamp = try await command(target, Self.seal, fields).run().output()
+        let values = stamp.components(separatedBy: ":")
+        guard values.count == 7, values.allSatisfy({ Int64($0) != nil }) else {
+            throw UserError("Can't verify the staged file.")
+        }
+        if entry.usingWhisk { record[2] = values.prefix(2).joined(separator: ":") }
+        return Entry(name: entry.name, file: entry.file, token: entry.token, record: record + [stamp],
+                     sourceID: entry.sourceID, usingWhisk: entry.usingWhisk)
     }
 
     func publish(_ entries: [Entry], beforeLaunch: @escaping @Sendable () throws -> Void) async throws {
@@ -224,12 +241,17 @@ private struct ParallelStage: Sendable {
     """#
 
     private static let create = #"""
-    token, size = fields
+    token, size, engine = fields
     tmp = File.dirname(root)
     abort if (tmp + "/").start_with?(File.realpath(".") + "/") || Dir.pwd == "/"
     abort unless File.stat(tmp).dev == File.stat(".").dev
     Dir.mkdir(root, 0700) unless File.exist?(root)
     private_dir(root)
+    if engine == "whisk"
+      # Whisk creates a new file exclusively. Pin the private parent until seal.
+      print identity(File.lstat(root))
+      exit
+    end
     File.open(root + "/" + token, File::WRONLY | File::CREAT | File::EXCL, 0600) do |file|
       file.truncate(Integer(size))
       print identity(file.stat)
@@ -238,7 +260,21 @@ private struct ParallelStage: Sendable {
 
     private static let seal = #"""
     private_dir(root)
-    print stamp(File.lstat(root + "/" + fields.first))
+    token, id, size, engine = fields
+    path = root + "/" + token
+    s = File.lstat(path)
+    abort unless s.file? && s.owned? && s.nlink == 1 && s.size == Integer(size)
+    if engine == "whisk"
+      abort unless identity(File.lstat(root)) == id
+      File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+        abort unless identity(file.stat) == identity(s)
+        file.chmod(0600)
+        print stamp(file.stat)
+      end
+    else
+      abort unless identity(s) == id
+      print stamp(s)
+    end
     """#
 
     // A link is an atomic create-if-absent on the same volume. Unlike rename
@@ -278,8 +314,23 @@ private struct ParallelStage: Sendable {
     exit unless File.exist?(root)
     private_dir(root)
     Dir.each_child(root) do |token|
-      abort unless token.match?(/\A[A-F0-9-]{36}\z/)
-      File.unlink(root + "/" + token)
+      path = root + "/" + token
+      if token.match?(/\A\.whisk-[a-zA-Z0-9]{6}\z/)
+        # Whisk may have been interrupted before its own atomic rename.
+        # Only a single regular file can be pending in this private directory.
+        private_dir(path)
+        Dir.each_child(path) do |member|
+          abort unless member == "root"
+          file = path + "/root"
+          s = File.lstat(file)
+          abort unless s.file? && s.owned? && s.nlink == 1
+          File.unlink(file)
+        end
+        Dir.rmdir(path)
+      else
+        abort unless token.match?(/\A[A-F0-9-]{36}\z/)
+        File.unlink(path)
+      end
     end
     Dir.rmdir(root)
     """#

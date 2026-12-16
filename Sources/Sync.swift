@@ -208,6 +208,9 @@ final class Workspace {
     var keepSelection: Bool {
         didSet { defaults.set(keepSelection, forKey: "keepSelection") }
     }
+    var useWhisk: Bool {
+        didSet { defaults.set(useWhisk, forKey: "useWhisk") }
+    }
     var parallelTransfers: Bool {
         didSet { defaults.set(parallelTransfers, forKey: "parallelTransfers") }
     }
@@ -230,6 +233,7 @@ final class Workspace {
         self.showHidden = showHidden
         checksum = defaults.bool(forKey: "checksum")
         keepSelection = defaults.bool(forKey: "keepSelection")
+        useWhisk = defaults.bool(forKey: "useWhisk")
         parallelTransfers = defaults.object(forKey: "parallelTransfers") as? Bool ?? true
         sparseFiles = defaults.object(forKey: "sparseFiles") as? Bool ?? true
         left = FileBrowserViewModel(path: leftPath, showHidden: showHidden)
@@ -402,7 +406,7 @@ final class Workspace {
             }
         }
         let replacements = Set(preview.changes.filter { $0.kind == .replace }.map(\.path))
-        let result = try await transfer.runTransfer(accelerated: parallelTransfers, willApply: { command, staged in
+        let result = try await transfer.runTransfer(accelerated: parallelTransfers, whisk: useWhisk ? WhiskTransfer.installed : nil, willApply: { command, staged in
             try await MainActor.run {
                 try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
                 try Task.checkCancellation()

@@ -154,6 +154,11 @@ struct SettingsSheet: View {
                        "Use parallel SFTP for eligible new files in Update. Turn off to use rsync for every file.",
                        $workspace.parallelTransfers, id: "parallelTransfers")
                 Hairline()
+                option("Use Whisk on Thunderbolt",
+                       "Use Whisk for eligible new files on a verified cable. Whisk can install its helper in ~/.local/bin on the other Mac.",
+                       $workspace.useWhisk, id: "useWhisk")
+                    .disabled(!workspace.parallelTransfers)
+                Hairline()
                 option("Use sparse files",
                        "Save disk space on long runs of zeros during sync, recovery, and undo. Turn off for files that need space reserved in advance.",
                        $workspace.sparseFiles, id: "sparseFiles")

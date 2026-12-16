@@ -95,10 +95,12 @@ PairSync uses rsync archive mode for ordinary copies and recovery. It copies sel
 
 On an **Update** over SSH, PairSync can use up to four encrypted SFTP connections for each new regular file of at least 256 MiB. Both Macs need rsync 3 and compatible system Ruby. The destination must be on the same volume as its private temporary storage. Turn off **Settings → Sync → Accelerate large additions over SSH** to use rsync alone.
 
+For a verified Thunderbolt connection, enable **Settings → Sync → Use Whisk on Thunderbolt** as well. This option is off by default. Install Whisk 0.2 in Applications on the controlling Mac. Whisk may install or upgrade its command at `~/.local/bin/whisk` on the peer. The log identifies the chosen engine. Eligible pushes and pulls use a direct TLS stream with the existing SSH login. If Whisk is missing or incompatible, PairSync keeps using SFTP.
+
 - A matching file usually needs no content transfer. An existing file that changed stays with rsync so it can reuse matching blocks. Saving an older remote version for Undo can still involve copying that version to this Mac.
 - Sparse files, files whose samples compress well, symlinks, type replacements, Mirror, Undo and local copies stay with rsync. A mixed Update can use both methods.
-- PairSync stages new files privately, rechecks the approved changes, then creates each new file only if its name is still free. If SFTP is unavailable before publication, PairSync cleans up and rechecks the preview before falling back to rsync. Once publication starts, errors stop the sync. Check the log for partial changes.
-- The final checksum check covers both methods. The result has one Undo record. After an interruption, the next eligible accelerated sync to the same destination Mac can clean up leftover staging files.
+- PairSync stages new files privately, rechecks the approved changes, then creates each new file only if its name is still free. If SFTP or Whisk fails before publication, PairSync cleans up and rechecks the preview before falling back to rsync. Once publication starts, errors stop the sync. Check the log for partial changes.
+- The final checksum check covers every method. The result has one Undo record. After an interruption, the next eligible accelerated sync to the same destination Mac can clean up leftover staging files.
 
 ## Follow a transfer
 

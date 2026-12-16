@@ -169,6 +169,10 @@ final class RemoteTests: XCTestCase {
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(atPath: stage) }
         try write(stage + "/" + UUID().uuidString, "partial")
+        let interrupted = stage + "/.whisk-aB3456"
+        try FileManager.default.createDirectory(atPath: interrupted, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        try write(interrupted + "/root", "incomplete")
         try write(prepared.stageJournal.path, uuid)
         try write(plan.source.dir + "/unselected", "must never transfer")
         _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
