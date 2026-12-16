@@ -39,6 +39,7 @@ final class TransferLog {
 enum Activity: String {
     case idle = "Ready"
     case previewing = "Preparing preview…"
+    case planning = "Planning sync…"
     case saving = "Saving recovery files…"
     case transferring = "Syncing…"
     case restoring = "Restoring files…"
@@ -47,7 +48,7 @@ enum Activity: String {
     case inspecting = "Checking item…"
     case deleting = "Removing item…"
 
-    var canCancel: Bool { [.previewing, .saving, .transferring, .restoring, .finishing].contains(self) }
+    var canCancel: Bool { [.previewing, .planning, .saving, .transferring, .restoring, .finishing].contains(self) }
 }
 
 struct TransferProgress: Equatable {
@@ -73,12 +74,31 @@ struct TransferProgress: Equatable {
     }
 }
 
+enum SyncIntent { case preview, syncNow }
+
+/// Keep a compact receipt, never the full change list or the recovery lock.
+struct TransferResult {
+    let verified: Bool
+    let undo: Bool
+    let destination: SyncEndpoint
+    let detail: String
+    let elapsed: TimeInterval
+    let leftRevision: UUID
+    let rightRevision: UUID
+
+    var title: String {
+        if verified { return undo ? "Restore verified" : "Sync verified" }
+        return undo ? "Check restored files" : "Check the destination"
+    }
+}
+
 struct Review: Identifiable {
     let id = UUID()
     let preview: SyncPreview
     let undo: RecoveryPoint?
     let leftRevision: UUID
     let rightRevision: UUID
+    var intent: SyncIntent = .preview
 }
 
 struct FolderPrompt: Identifiable {
@@ -86,6 +106,7 @@ struct FolderPrompt: Identifiable {
     let plan: SyncPlan
     let leftRevision: UUID
     let rightRevision: UUID
+    var intent: SyncIntent = .preview
 }
 
 enum Side: String { case left = "Left", right = "Right" }
@@ -106,12 +127,19 @@ final class Workspace {
     private(set) var review: Review?
     private(set) var deletion: Deletion?
     private(set) var progress: TransferProgress?
+    private(set) var transferTarget: SyncEndpoint?
+    private var result: TransferResult?
+    private(set) var statusNeedsAttention = false
     private(set) var started = Date()
     private(set) var status = "Ready"
     private(set) var direction = SyncDirection.leftToRight
+    private(set) var mode = SyncMode.update
     var error: String?
     var showingSettings = false
 
+    var browserSize: BrowserSize {
+        didSet { defaults.set(browserSize.rawValue, forKey: "browserSize") }
+    }
     var showHidden: Bool {
         didSet {
             defaults.set(showHidden, forKey: "showHidden")
@@ -138,6 +166,7 @@ final class Workspace {
         self.recovery = recovery
         hasUndo = recovery.hasLatest
         self.defaults = defaults
+        browserSize = defaults.string(forKey: "browserSize").flatMap(BrowserSize.init(rawValue:)) ?? .large
         let showHidden = defaults.bool(forKey: "showHidden")
         self.showHidden = showHidden
         checksum = defaults.bool(forKey: "checksum")
@@ -149,22 +178,47 @@ final class Workspace {
 
     var isWorking: Bool { activity != .idle }
     var locked: Bool {
-        isWorking || updates.installing || folderPrompt != nil || filePreview != nil || review != nil ||
+        isWorking || updates.installing || left.editingConnection || right.editingConnection ||
+            folderPrompt != nil || filePreview != nil || review != nil ||
             deletion != nil || showingSettings || error != nil
     }
     var canPreview: Bool { !locked && left.isReady && right.isReady }
     var source: FileBrowserViewModel { direction == .leftToRight ? left : right }
     var destination: FileBrowserViewModel { direction == .leftToRight ? right : left }
 
+    var transferResult: TransferResult? {
+        guard let result, left.isDisplaying(result.leftRevision), right.isDisplaying(result.rightRevision) else { return nil }
+        return result
+    }
+
+    func dismissTransferResult() { result = nil }
+
     func browser(_ side: Side) -> FileBrowserViewModel { side == .left ? left : right }
 
     func chooseDirection(_ value: SyncDirection) {
         guard !locked else { return }
+        result = nil
         direction = value
     }
 
+    func chooseMode(_ value: SyncMode) {
+        guard !locked else { return }
+        result = nil
+        mode = value
+    }
+
     func preview(_ mode: SyncMode, direction requested: SyncDirection? = nil) {
+        start(mode, direction: requested, intent: .preview)
+    }
+
+    func syncNow() {
+        start(mode, direction: nil, intent: .syncNow)
+    }
+
+    private func start(_ mode: SyncMode, direction requested: SyncDirection?, intent: SyncIntent) {
         guard canPreview else { return }
+        result = nil
+        self.mode = mode
         if let requested { direction = requested }
         do {
             // A missing selection is only a proposal, including after a
@@ -173,9 +227,9 @@ final class Workspace {
             let plan = try SyncPlan(from: source.endpoint, to: destination.endpoint, mode: mode,
                                     scope: scope, direction: direction, checksum: checksum, sparseFiles: sparseFiles)
             if scope == .folder {
-                folderPrompt = FolderPrompt(plan: plan, leftRevision: left.revision, rightRevision: right.revision)
+                folderPrompt = FolderPrompt(plan: plan, leftRevision: left.revision, rightRevision: right.revision, intent: intent)
             } else {
-                prepareReview(plan)
+                prepareReview(plan, intent: intent)
             }
         } catch {
             self.error = error.localizedDescription
@@ -192,19 +246,33 @@ final class Workspace {
             error = "The folders or settings changed. Review the transfer again."
             return
         }
-        prepareReview(prompt.plan)
+        prepareReview(prompt.plan, intent: prompt.intent)
     }
 
-    private func prepareReview(_ plan: SyncPlan) {
+    private func prepareReview(_ plan: SyncPlan, intent: SyncIntent) {
         let leftID = left.revision, rightID = right.revision
-        launch(.previewing) {
-            self.log.append("Preview • \(plan.title)")
+        launch(intent == .syncNow ? .planning : .previewing) {
+            self.log.append((intent == .syncNow ? "Quick sync" : "Preview") + " • " + plan.title)
             self.log.append("\(plan.source.label.displayPath) → \(plan.destination.label.displayPath)")
             let preview = try await self.recovery.preview(plan)
             try Task.checkCancellation()
             try self.requireCurrent(leftID, rightID)
-            self.review = Review(preview: preview, undo: nil, leftRevision: leftID, rightRevision: rightID)
-            self.status = "Preview complete • No changes made"
+            let request = Review(preview: preview, undo: nil, leftRevision: leftID, rightRevision: rightID,
+                                 intent: intent)
+            // Option-click skips only the review UI. Keep the workspace locked
+            // from the dry run through recovery, path checks and verification.
+            if intent == .syncNow && !preview.hasDestructiveChanges {
+                guard !preview.changes.isEmpty else {
+                    self.status = "No changes needed"
+                    self.log.append(self.status)
+                    return
+                }
+                self.activity = .saving
+                try await self.transfer(request)
+                return
+            }
+            self.review = request
+            self.status = intent == .syncNow ? "Review required • No changes made" : "Preview complete • No changes made"
             let summary = FileChange.Kind.allCases.compactMap { kind in
                 preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
             }
@@ -240,69 +308,81 @@ final class Workspace {
     func apply(_ approved: Review) {
         guard !isWorking, review?.id == approved.id, !approved.preview.changes.isEmpty else { return }
         review = nil
+        launch(.saving) { try await self.transfer(approved) }
+    }
+
+    private func transfer(_ approved: Review) async throws {
         let preview = approved.preview, target = preview.plan.destination
         let undo = approved.undo
-        launch(.saving) {
-            defer { self.hasUndo = self.recovery.hasLatest }
-            try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
-            self.log.append("Saving affected destination items on this Mac…")
-            let transfer = try await self.recovery.prepare(preview, undoing: undo)
-            self.log.append("Recovery files • \(self.recovery.directory(transfer.saved).path.displayPath)")
-            try Task.checkCancellation()
-            let command = try await transfer.verifiedCommand()
-            try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
-            try Task.checkCancellation()
-            self.activity = undo == nil ? .transferring : .restoring
-            self.progress = TransferProgress(total: preview.transferBytes)
-            self.log.isVisible = true
-            self.log.append(preview.plan.title)
-            self.log.append("$ " + command.display)
-            self.log.append("Transfer restricted to reviewed paths.")
+        transferTarget = target
+        defer { self.hasUndo = self.recovery.hasLatest }
+        try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
+        self.log.append("Saving affected destination items on this Mac…")
+        let transfer = try await self.recovery.prepare(preview, undoing: undo)
+        self.log.append("Recovery files • \(self.recovery.directory(transfer.saved).path.displayPath)")
+        try Task.checkCancellation()
+        let command = try await transfer.verifiedCommand()
+        try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
+        try Task.checkCancellation()
+        self.activity = undo == nil ? .transferring : .restoring
+        self.progress = TransferProgress(total: preview.transferBytes)
+        self.log.isVisible = true
+        self.log.append(preview.plan.title)
+        self.log.append("$ " + command.display)
+        self.log.append("Transfer restricted to planned paths.")
 
-            // Even a cancelled or partial transfer may have changed the destination.
-            defer {
-                for pane in [self.left, self.right] where pane.endpoint == target { pane.refresh() }
-            }
-            let replacements = Set(preview.changes.filter { $0.kind == .replace }.map(\.path))
-            self.transferStarted = true
-            let result = try await command.run { lines, isError in
-                var bytes: Int64?
-                let messages = isError ? lines : lines.compactMap { line -> String? in
-                    if !line.hasPrefix("PS|"), let value = RsyncProgress.bytes(in: line) {
-                        bytes = max(value, bytes ?? 0)
-                        return nil
-                    }
-                    guard let change = try? FileChange(line[...]) else { return line }
-                    let kind = change.kind == .add && replacements.contains(change.path) ? .replace : change.kind
-                    return "\(kind.rawValue)  \(change.displayPath)"
+        // Even a cancelled or partial transfer may have changed the destination.
+        var verified = false
+        defer {
+            for pane in [self.left, self.right] where pane.endpoint == target { pane.refresh() }
+            let removed = preview.deletions == 0 ? "" : "  ·  \(preview.deletions.formatted()) removed"
+            let detail = verified ? "\(target.folderName)  ·  \(preview.transferSummary)\(removed)"
+                : "Some changes may remain. Check the log and recovery files before trying again."
+            statusNeedsAttention = !verified
+            self.result = TransferResult(verified: verified, undo: undo != nil, destination: target,
+                                         detail: detail, elapsed: Date().timeIntervalSince(started),
+                                         leftRevision: left.revision, rightRevision: right.revision)
+        }
+        let replacements = Set(preview.changes.filter { $0.kind == .replace }.map(\.path))
+        self.transferStarted = true
+        let result = try await command.run { lines, isError in
+            var bytes: Int64?
+            let messages = isError ? lines : lines.compactMap { line -> String? in
+                if !line.hasPrefix("PS|"), let value = RsyncProgress.bytes(in: line) {
+                    bytes = max(value, bytes ?? 0)
+                    return nil
                 }
-                await self.receive(messages, isError: isError, bytes: bytes)
+                guard let change = try? FileChange(line[...]) else { return line }
+                let kind = change.kind == .add && replacements.contains(change.path) ? .replace : change.kind
+                return "\(kind.rawValue)  \(change.displayPath)"
             }
-            self.progress = nil
-            switch result.status {
-            case 0:
-                self.activity = .finishing
-                do {
-                    try await transfer.finish()
-                    if undo == nil, !self.keepSelection, !Task.isCancelled,
-                       case .selection = preview.plan.scope,
-                       self.source.revision == (preview.plan.direction == .leftToRight ? approved.leftRevision : approved.rightRevision) {
-                        self.source.clearAfterSync()
-                    }
-                    self.status = undo == nil ? "Sync completed" : "Last sync undone"
-                    self.log.append("✓ \(self.status)")
-                } catch {
-                    self.status = undo == nil ? "Sync completed • Manual recovery only" : "Check restored files"
-                    self.log.append("⚠ \(self.status) • \(error.localizedDescription)", isError: true)
-                    self.log.append("Choose Sync → Show Recovery Files to inspect the saved items.")
+            await self.receive(messages, isError: isError, bytes: bytes)
+        }
+        self.progress = nil
+        switch result.status {
+        case 0:
+            self.activity = .finishing
+            do {
+                try await transfer.finish()
+                verified = true
+                if undo == nil, !self.keepSelection, !Task.isCancelled,
+                   case .selection = preview.plan.scope,
+                   self.source.revision == (preview.plan.direction == .leftToRight ? approved.leftRevision : approved.rightRevision) {
+                    self.source.clearAfterSync()
                 }
-            case 23, 24:
-                self.status = undo == nil ? "Partial sync • Some items weren't transferred" : "Partial undo • Check restored files"
+                self.status = undo == nil ? "Sync completed" : "Last sync undone"
+                self.log.append("✓ \(self.status)")
+            } catch {
+                self.status = undo == nil ? "Sync completed • Manual recovery only" : "Check restored files"
+                self.log.append("⚠ \(self.status) • \(error.localizedDescription)", isError: true)
                 self.log.append("Choose Sync → Show Recovery Files to inspect the saved items.")
-                self.log.append("⚠ \(self.status) (exit \(result.status))", isError: true)
-            default:
-                throw UserError("rsync stopped with exit status \(result.status). See the log for details.")
             }
+        case 23, 24:
+            self.status = undo == nil ? "Partial sync • Some items weren't transferred" : "Partial undo • Check restored files"
+            self.log.append("Choose Sync → Show Recovery Files to inspect the saved items.")
+            self.log.append("⚠ \(self.status) (exit \(result.status))", isError: true)
+        default:
+            throw UserError("rsync stopped with exit status \(result.status). See the log for details.")
         }
     }
 
@@ -354,17 +434,21 @@ final class Workspace {
 
     private func launch(_ activity: Activity, operation: @escaping @MainActor () async throws -> Void) {
         self.activity = activity
+        result = nil
+        statusNeedsAttention = false
         started = Date()
         transferStarted = false
         job = Task {
             defer {
                 self.progress = nil
+                self.transferTarget = nil
                 self.activity = .idle
                 job = nil
             }
             do {
                 try await operation()
             } catch is CancellationError {
+                statusNeedsAttention = true
                 if activity == .previewing { status = "Preview cancelled" }
                 else if transferStarted { status = "Sync cancelled • Check for partial changes" }
                 else { status = "Cancelled before transfer • Destination unchanged" }
@@ -373,7 +457,8 @@ final class Workspace {
                     log.append("Check the destination and choose Sync → Show Recovery Files if needed.", isError: true)
                 }
             } catch {
-                status = activity == .saving && !transferStarted ? "Sync stopped before transfer" : "Operation failed"
+                statusNeedsAttention = true
+                status = self.activity == .saving && !transferStarted ? "Sync stopped before transfer" : "Operation failed"
                 self.error = error.localizedDescription
                 log.append("✗ \(error.localizedDescription)", isError: true)
                 if transferStarted { log.append("Check the destination and inspect Sync → Show Recovery Files.") }

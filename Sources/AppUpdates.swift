@@ -12,7 +12,8 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
     private(set) var installing = false
 
     var available: Bool { controller != nil }
-    var canCheck: Bool { ready && workspace?.locked == false }
+    var readyToCheck: Bool { ready && !installing }
+    var canCheck: Bool { readyToCheck && workspace?.locked == false }
     var automaticChecks = false {
         didSet { controller?.updater.automaticallyChecksForUpdates = automaticChecks }
     }

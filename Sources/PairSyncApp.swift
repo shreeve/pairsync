@@ -15,8 +15,8 @@ struct PairSyncApp: App {
                     workspace.stop()
                 }
         }
-        .defaultSize(width: 1200, height: 780)
-        .windowToolbarStyle(.unifiedCompact)
+        .defaultSize(width: 1224, height: 760)
+        .windowStyle(.hiddenTitleBar)
         .commands { PairSyncCommands(workspace: workspace) }
     }
 }
@@ -39,6 +39,23 @@ struct PairSyncCommands: Commands {
                 .disabled(workspace.locked)
         }
         CommandGroup(before: .toolbar) {
+            Menu("View Size") {
+                Picker("View Size", selection: $workspace.browserSize) {
+                    ForEach(BrowserSize.allCases, id: \.self) { size in
+                        Text(size.rawValue).tag(size)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            .disabled(workspace.locked)
+            Button("Smaller") { workspace.browserSize = workspace.browserSize.smaller }
+                .keyboardShortcut("-")
+                .disabled(workspace.locked || workspace.browserSize == .small)
+            Button("Larger") { workspace.browserSize = workspace.browserSize.larger }
+                .keyboardShortcut("+")
+                .disabled(workspace.locked || workspace.browserSize == .large)
+            Divider()
             Toggle("Show Hidden Files", isOn: $workspace.showHidden)
                 .keyboardShortcut(".", modifiers: [.command, .shift])
                 .disabled(workspace.locked)

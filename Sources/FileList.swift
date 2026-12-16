@@ -9,6 +9,7 @@ struct FileList: View {
     let focus: WorkspaceFocusBinding
     @State private var cursor = 0
     @State private var clickedRevision: UUID?
+    private var size: BrowserSize { workspace.browserSize }
 
     private var focused: Bool { focus.wrappedValue == .files(side) }
     private var current: FileItem? {
@@ -17,38 +18,23 @@ struct FileList: View {
 
     var body: some View {
         ScrollViewReader { scroller in
-            VStack(spacing: 0) {
-                if pane.isLoading && pane.visibleItems.isEmpty {
-                    ProgressView("Loading folder…")
-                } else if let error = pane.loadError {
-                    ContentUnavailableView {
-                        Label("Can't open folder", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(error).textSelection(.enabled)
-                    } actions: {
-                        Button("Try Again") { pane.refresh() }
-                    }
-                } else if pane.visibleItems.isEmpty {
-                    if pane.hiddenCount > 0 {
-                        ContentUnavailableView {
-                            Label("No visible items", systemImage: "eye.slash")
-                        } actions: {
-                            Button("Show Hidden Files") { workspace.showHidden = true }
-                        }
-                    } else {
-                        ContentUnavailableView("Empty folder", systemImage: "folder")
-                    }
-                } else {
-                    columns
-                    Divider()
+            GeometryReader { bounds in
+                let compact = bounds.size.width < 530
+                VStack(spacing: 0) {
+                    columns(compact: compact)
+                    Hairline().padding(.horizontal, 20)
                     ScrollView {
                         LazyVStack(spacing: 1) {
                             ForEach(pane.visibleItems.enumerated(), id: \.element.id) { index, item in
-                                row(item, at: index)
+                                row(item, at: index, compact: compact)
                             }
                         }
-                        .padding(5)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, size.points(3, 4, 5))
+                        .id("top")
                     }
+                    .overlay { emptyState }
+                    .transaction { $0.animation = nil }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,16 +50,22 @@ struct FileList: View {
                 navigate(press, scroller: scroller)
             }
             .onKeyPress(keys: [.space, .return, "a", "y"], action: select)
-            .onChange(of: pane.path) { cursor = 0 }
+            .onChange(of: pane.displayedEndpoint) {
+                cursor = 0
+                scroller.scrollTo("top", anchor: .top)
+            }
             .onChange(of: pane.visibleItems.count) { cursor = min(cursor, max(0, pane.visibleItems.count - 1)) }
             .onChange(of: focused) {
+                if focused, let current { scroller.scrollTo(current.id) }
+            }
+            .onChange(of: size) {
                 if focused, let current { scroller.scrollTo(current.id) }
             }
         }
     }
 
     private func navigate(_ press: KeyPress, scroller: ScrollViewProxy) -> KeyPress.Result {
-        guard pane.isReady else { return .ignored }
+        guard !workspace.locked, pane.isReady else { return .ignored }
         // AppKit adds function/numeric-pad flags to navigation keys.
         let modifiers = press.modifiers.intersection([.command, .option, .shift, .control])
         if press.key == .upArrow && modifiers == .command {
@@ -103,7 +95,7 @@ struct FileList: View {
     }
 
     private func select(_ press: KeyPress) -> KeyPress.Result {
-        guard pane.isReady, let current else { return .ignored }
+        guard !workspace.locked, pane.isReady, let current else { return .ignored }
         if press.key == "a" {
             guard press.modifiers == .command else { return .ignored }
             pane.selectAll()
@@ -124,26 +116,77 @@ struct FileList: View {
         return .handled
     }
 
-    private var columns: some View {
-        HStack(spacing: 8) {
-            Text("Name")
-            Spacer()
-            Text("Size").frame(width: 62, alignment: .trailing)
-            Text("Modified").frame(width: 128, alignment: .trailing)
+    @ViewBuilder private var emptyState: some View {
+        if pane.visibleItems.isEmpty {
+            if let error = pane.loadError, !pane.hasListing {
+                ContentUnavailableView {
+                    Label("Can’t open folder", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error).textSelection(.enabled)
+                } actions: {
+                    Button("Try Again") { pane.refresh() }
+                }
+            } else if pane.hasListing {
+                if pane.hiddenCount > 0 {
+                    ContentUnavailableView {
+                        Label("No visible items", systemImage: "eye.slash")
+                    } actions: {
+                        Button("Show Hidden Files") { workspace.showHidden = true }
+                            .disabled(!pane.isReady)
+                    }
+                } else {
+                    ContentUnavailableView("Empty folder", systemImage: "folder")
+                }
+            }
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 16)
-        .frame(height: 26)
-        .accessibilityHidden(true)
     }
 
-    private func row(_ item: FileItem, at index: Int) -> some View {
-        let selected = pane.selection.contains(item.id)
-        return FileRow(item: item, selected: selected)
+    private func columns(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            column(.name)
+            Spacer(minLength: 0)
+            column(.size).frame(width: compact ? 66 : 82, alignment: .trailing)
+            column(.modified).frame(width: compact ? 85 : 166, alignment: .trailing)
+        }
+        .padding(.leading, 62)
+        .padding(.trailing, 25)
+        .frame(height: size.points(25, 30, 35))
+    }
+
+    private func column(_ column: FileBrowserViewModel.Column) -> some View {
+        let sorted = pane.sortColumn == column
+        return Button {
+            guard pane.isReady, !workspace.locked else { return }
+            let id = current?.id
+            pane.sort(by: column)
+            cursor = pane.visibleItems.firstIndex { $0.id == id } ?? 0
+        } label: {
+            HStack(spacing: 7) {
+                Text(column.rawValue)
+                if sorted {
+                    Image(systemName: pane.ascending ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 9, weight: .medium))
+                }
+            }
+            .font(.system(size: size.points(11, 11, 12), weight: .semibold))
+        }
+        .buttonStyle(ToolStyle(height: 24))
+        .help("Sort by \(column.rawValue.lowercased())")
+        .accessibilityValue(sorted ? (pane.ascending ? "Ascending" : "Descending") : "")
+    }
+
+    private func openFolder(_ item: FileItem, at index: Int) {
+        guard !workspace.locked, pane.isReady, item.isDirectory,
+              pane.visibleItems.indices.contains(index), pane.visibleItems[index] == item else { return }
+        pane.open(item.path)
+    }
+
+    private func row(_ item: FileItem, at index: Int, compact: Bool) -> some View {
+        let selected = pane.displayedSelection.contains(item.id)
+        return FileRow(item: item, selected: selected, alternate: !index.isMultiple(of: 2), compact: compact, size: size)
             .overlay {
                 if focused && index == cursor {
-                    RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.link, lineWidth: 2)
                         .allowsHitTesting(false)
                 }
             }
@@ -167,6 +210,7 @@ struct FileList: View {
                     clickedRevision = count == 1 ? pane.revision : nil
                 }
             })
+            .disabled(!pane.isReady)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(item.spokenName)
             .accessibilityValue(item.details(selected: selected))
@@ -176,14 +220,14 @@ struct FileList: View {
             .accessibilityAction { toggle(item, at: index) }
             .accessibilityActions {
                 if item.isDirectory {
-                    Button("Open folder") { pane.open(item.path) }
+                    Button("Open folder") { openFolder(item, at: index) }
                 } else {
                     Button("Quick Look") { workspace.previewFile(item, on: side) }
                 }
             }
             .contextMenu {
                 if item.isDirectory {
-                    Button("Open", systemImage: "folder") { pane.open(item.path) }
+                    Button("Open", systemImage: "folder") { openFolder(item, at: index) }
                 } else {
                     Button("Quick Look", systemImage: "eye") { workspace.previewFile(item, on: side) }
                 }
@@ -199,7 +243,7 @@ struct FileList: View {
     }
 
     private func toggle(_ item: FileItem, at index: Int) {
-        guard pane.visibleItems.indices.contains(index), pane.visibleItems[index] == item else { return }
+        guard !workspace.locked, pane.isReady, pane.visibleItems.indices.contains(index), pane.visibleItems[index] == item else { return }
         cursor = index
         pane.toggle(item, at: index)
         announce(item.spokenName + (pane.selection.contains(item.id) ? ", selected" : ", deselected"))
@@ -236,41 +280,55 @@ private struct RowClick: NSGestureRecognizerRepresentable {
 private struct FileRow: View {
     let item: FileItem
     let selected: Bool
+    let alternate: Bool
+    let compact: Bool
+    let size: BrowserSize
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(hovered ? 0.8 : 0.35))
-            Image(systemName: item.icon)
-                .foregroundStyle(item.iconColor)
-                .frame(width: 17)
+            ZStack {
+                if selected {
+                    Circle().fill(Ink.accent)
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                } else {
+                    Circle().strokeBorder(hovered ? Ink.link : Ink.edge, lineWidth: 1.35)
+                }
+            }
+            .frame(width: size.points(14, 16, 18), height: size.points(14, 16, 18))
+            .frame(width: 18)
+            FileIcon(fileName: item.isDirectory ? nil : item.name, size: size.points(16, 19, 22))
+                .frame(width: 26)
             Text(item.name.displayPath)
-                .lineLimit(1).truncationMode(.middle)
+                .font(.system(size: size.nameSize))
+                .foregroundStyle(Ink.text)
+                .truncationMode(.middle)
                 .help(item.name.displayPath)
             Spacer(minLength: 0)
             Text(item.formattedSize)
-                .frame(width: 62, alignment: .trailing)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            Text(item.formattedDate)
-                .frame(width: 128, alignment: .trailing)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .frame(width: compact ? 66 : 82, alignment: .trailing)
+            Text(compact ? item.shortDate : item.formattedDate)
+                .frame(width: compact ? 85 : 166, alignment: .trailing)
+                .help(item.formattedDate)
         }
+        .font(.system(size: size.detailSize))
+        .foregroundStyle(Ink.secondary)
         .lineLimit(1)
-        .frame(height: 28)
-        .padding(.horizontal, 11)
+        .frame(height: size.rowPitch - 1)
+        .padding(.horizontal, 12)
         .background {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hovered ? 0.05 : 0))
+            RoundedRectangle(cornerRadius: 8)
+                .fill(selected ? Ink.selection : alternate ? Ink.surface : Ink.canvas)
+                .overlay {
+                    if hovered { RoundedRectangle(cornerRadius: 8).fill(Ink.accent.opacity(0.045)) }
+                }
         }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
     }
 }
 
-private extension FileItem {
+@MainActor private extension FileItem {
     var spokenName: String { "\(name.displayPath), \(isDirectory ? "folder" : "file")" }
 
     func details(selected: Bool) -> String {
@@ -281,55 +339,27 @@ private extension FileItem {
         return parts.joined(separator: ", ")
     }
 
-    var icon: String {
-        if isDirectory { return "folder" }
-        return iconForExtension((name as NSString).pathExtension.lowercased())
-    }
+    var formattedSize: String { isDirectory ? "—" : size.formattedFileSize }
 
-    var iconColor: Color {
-        if isDirectory { return .cyan }
-        return colorForExtension((name as NSString).pathExtension.lowercased())
-    }
-
-    var formattedSize: String {
-        guard !isDirectory else { return "—" }
-        return size.formattedFileSize
-    }
+    var shortDate: String { modified?.formatted(date: .numeric, time: .omitted) ?? "—" }
 
     var formattedDate: String {
-        modified?.formatted(date: .numeric, time: .shortened) ?? "—"
+        guard let modified else { return "—" }
+        let calendar = Calendar.current
+        let date: String
+        if calendar.isDateInToday(modified) || calendar.isDateInYesterday(modified) ||
+            !calendar.isDate(modified, equalTo: .now, toGranularity: .year) {
+            date = Self.date.string(from: modified)
+        } else {
+            date = modified.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return "\(date), \(modified.formatted(date: .omitted, time: .shortened))"
     }
 
-    private func iconForExtension(_ ext: String) -> String {
-        switch ext {
-        case "swift": return "swift"
-        case "js", "ts", "jsx", "tsx": return "curlybraces"
-        case "py": return "chevron.left.forwardslash.chevron.right"
-        case "html", "htm": return "globe"
-        case "css", "scss": return "paintbrush"
-        case "json", "yaml", "yml": return "doc.text"
-        case "md", "txt": return "doc.plaintext"
-        case "png", "jpg", "jpeg", "gif", "svg": return "photo"
-        case "mp3", "wav": return "music.note"
-        case "mp4", "mov": return "film"
-        case "pdf": return "doc.richtext"
-        case "zip", "tar", "gz": return "archivebox"
-        case "sh", "zsh", "bash": return "terminal"
-        default: return "doc"
-        }
-    }
-
-    private func colorForExtension(_ ext: String) -> Color {
-        switch ext {
-        case "swift": return .orange
-        case "js", "jsx": return .yellow
-        case "ts", "tsx": return .blue
-        case "py": return .green
-        case "html": return .red
-        case "css", "scss": return .pink
-        case "json": return .purple
-        case "md": return .cyan
-        default: return .secondary
-        }
-    }
+    @MainActor private static let date: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.doesRelativeDateFormatting = true
+        return formatter
+    }()
 }

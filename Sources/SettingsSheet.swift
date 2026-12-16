@@ -1,104 +1,330 @@
 import SwiftUI
 
+enum SettingsSection: String, CaseIterable {
+    case general = "General", sync = "Sync", updates = "Updates", shortcuts = "Shortcuts", about = "About"
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .sync: "arrow.triangle.2.circlepath"
+        case .updates: "square.and.arrow.down"
+        case .shortcuts: "keyboard"
+        case .about: "info.circle"
+        }
+    }
+}
+
 struct SettingsSheet: View {
     @Environment(Workspace.self) private var workspace
     @AppStorage("appTheme") private var theme: AppTheme = .system
     @Environment(\.dismiss) private var dismiss
+    @State var section: SettingsSection = .general
+    var onRequestCheck: () -> Void = {}
 
-    var body: some View {
-        @Bindable var workspace = workspace
-        VStack(spacing: 0) {
-            HStack {
-                Text("Settings").font(.title2.bold())
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            .padding(18)
-            Divider()
-            Form {
-                Section("Appearance") {
-                    Picker("Theme", selection: $theme) {
-                        ForEach(AppTheme.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    .pickerStyle(.segmented)
-                    Toggle("Show hidden files", isOn: $workspace.showHidden)
-                    Text("This affects browsing and Select All. Whole folders always include hidden files.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Section("Sync") {
-                    Toggle("Keep source items selected after a successful sync", isOn: $workspace.keepSelection)
-                        .accessibilityIdentifier("settings.keepSelection")
-                    Text("By default, checks clear after a verified sync. With nothing selected, PairSync asks before previewing the entire folder.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Toggle("Use sparse files", isOn: $workspace.sparseFiles)
-                        .accessibilityIdentifier("settings.sparseFiles")
-                    Text("Save space by skipping long runs of zeros during sync, recovery and undo. Turn this off for files that reserve disk space in advance.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Toggle("Compare file contents by checksum", isOn: $workspace.checksum)
-                    Text("Normally rsync checks size and modification time. Checksums also detect same-size edits with matching timestamps, but read both copies.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    ForEach(SyncMode.allCases, id: \.self) { mode in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Label(mode.rawValue, systemImage: mode.icon).foregroundStyle(mode.tint)
-                            Text(mode.description).font(.callout)
-                        }
-                    }
-                }
-                Section("Recovery") {
-                    Text("PairSync saves affected destination files on this Mac, including files from SSH hosts. Use Sync → Undo Last Sync to review a restore.")
-                    Text("Dated copies stay until you remove them in Finder. Manual deletions outside a sync aren’t saved.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Button("Show Recovery Files") { workspace.showRecoveryFiles() }
-                }
-                Section("Remote connections") {
-                    Text("Click SSH and enter user@host or a config alias. Verify the host fingerprint in Terminal before trusting it. PairSync needs a login without password prompts.")
-                }
-                Section("Keyboard shortcuts") {
-                    Grid(alignment: .leading, horizontalSpacing: 32, verticalSpacing: 6) {
-                        GridRow { Text(""); Text("Left → right"); Text("Right → left") }.foregroundStyle(.secondary)
-                        shortcuts("Preview Mirror", "⇧⌘F", "⌥⌘F")
-                        shortcuts("Preview Update", "⇧⌘S", "⌥⌘S")
-                        GridRow { Text(""); Text("Left pane"); Text("Right pane") }.foregroundStyle(.secondary)
-                        shortcuts("Focus pane", "⌘1", "⌘2")
-                        shortcuts("SSH", "⇧⌘K", "⌥⌘K")
-                        shortcuts("Select all", "⇧⌘A", "⌥⌘A")
-                        shortcuts("Deselect all", "⇧⌘N", "⌥⌘N")
-                        shortcuts("Show hidden files", "⇧⌘.", "")
-                        shortcuts("Review undo", "⌥⌘Z", "")
-                    }
-                    Text("Click or press Space to toggle an item. Shift-click or use ⇧↑ and ⇧↓ for a range. Hold ⌘ with Shift to add another range. ⌘A selects all visible items in the focused pane.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text("Double-click or press Return to open a folder or preview a file. ⌘Y opens Quick Look. ⌘↑ goes up a folder. Escape closes the preview.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                if workspace.updates.available {
-                    @Bindable var updates = workspace.updates
-                    Section("Updates") {
-                        Toggle("Check for updates automatically", isOn: $updates.automaticChecks)
-                            .accessibilityIdentifier("settings.automaticChecks")
-                        Text("When enabled, PairSync checks daily and asks before installing. You can also choose PairSync → Check for Updates…")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                Section("About") {
-                    LabeledContent("PairSync", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development build")
-                    if rsyncTool == "/usr/bin/rsync" {
-                        Text("Install rsync 3 with Homebrew or MacPorts.").foregroundStyle(.orange)
-                    } else {
-                        LabeledContent("rsync", value: rsyncTool)
-                    }
-                }
-            }
-            .formStyle(.grouped)
-        }
-        .frame(width: 490, height: 580)
+    private var version: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development build"
     }
 
-    private func shortcuts(_ action: String, _ left: String, _ right: String) -> some View {
-        GridRow {
-            Text(action)
-            Text(left).font(.body.monospaced())
-            Text(right).font(.body.monospaced())
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch section {
+                    case .general: general
+                    case .sync: sync
+                    case .updates: updates
+                    case .shortcuts: shortcuts
+                    case .about: about
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 22)
+            }
+            .id(section)
         }
+        .font(.system(size: 13))
+        .foregroundStyle(Ink.text)
+        .background(Ink.surface)
+        .frame(width: 610, height: 564)
+        .onExitCommand { dismiss() }
+    }
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            Text("PairSync Settings")
+                .font(.system(size: 15, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .overlay(alignment: .trailing) {
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(ToolStyle(tint: Ink.link))
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("settings.done")
+                }
+            HStack(spacing: 10) {
+                ForEach(SettingsSection.allCases, id: \.self) { tab in
+                    let selected = section == tab
+                    Button { section = tab } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: tab.symbol).font(.system(size: 18)).frame(height: 21)
+                            Text(tab.rawValue).font(.system(size: 12, weight: selected ? .semibold : .regular))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 53)
+                        .foregroundStyle(selected ? Ink.link : Ink.secondary)
+                        .background(selected ? Ink.selection : .clear, in: .rect(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.rawValue)
+                    .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 28)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 10)
+        .background(ChromeBar())
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private var general: some View {
+        @Bindable var workspace = workspace
+        return VStack(alignment: .leading, spacing: 14) {
+            heading("Appearance")
+            card {
+                HStack(spacing: 12) {
+                    ForEach(AppTheme.allCases, id: \.self) { style in
+                        ThemeSample(theme: style, selected: theme == style)
+                            .onTapGesture { theme = style }
+                            .accessibilityHidden(true)
+                    }
+                }
+                Picker("Appearance", selection: $theme) {
+                    ForEach(AppTheme.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                .labelsHidden().pickerStyle(.segmented)
+                .buttonSizing(.flexible)
+                .accessibilityIdentifier("settings.theme")
+            }
+            heading("Browser")
+            card {
+                HStack {
+                    Text("View size").fontWeight(.semibold)
+                    Spacer()
+                    Picker("View size", selection: $workspace.browserSize) {
+                        ForEach(BrowserSize.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.segmented)
+                    .buttonSizing(.flexible)
+                    .frame(width: 263)
+                    .accessibilityIdentifier("settings.viewSize")
+                }
+                Hairline()
+                option("Show hidden files", "⇧⌘. toggles both panes. Whole folders always include hidden items.",
+                       $workspace.showHidden, id: "showHidden")
+            }
+            card {
+                HStack {
+                    Label("Recovery files", systemImage: "folder").fontWeight(.semibold)
+                    Spacer()
+                    Button("Show in Finder") { workspace.showRecoveryFiles() }
+                        .buttonStyle(ActionStyle(.secondary, height: 30))
+                        .accessibilityIdentifier("settings.recovery")
+                }
+            }
+        }
+    }
+
+    private var sync: some View {
+        @Bindable var workspace = workspace
+        return VStack(alignment: .leading, spacing: 15) {
+            heading("File comparison")
+            card {
+                option("Compare file contents by checksum",
+                       "Read both files to detect edits even when the size and modification time match.",
+                       $workspace.checksum, id: "checksum")
+            }
+            heading("Transfers")
+            card {
+                option("Use sparse files",
+                       "Save disk space on long runs of zeros during sync, recovery, and undo. Turn off for files that need space reserved in advance.",
+                       $workspace.sparseFiles, id: "sparseFiles")
+                Hairline()
+                option("Keep source items selected after a successful sync",
+                       "Checks normally clear after verification. Interrupted transfers always keep them.",
+                       $workspace.keepSelection, id: "keepSelection")
+            }
+            Label("PairSync saves affected destination items on this Mac, including those from SSH. Dated copies stay until you remove them. Manual deletions outside a sync aren’t saved.",
+                  systemImage: "info.circle")
+                .foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var updates: some View {
+        @Bindable var updates = workspace.updates
+        return VStack(alignment: .leading, spacing: 15) {
+            heading("Software updates")
+            card {
+                if updates.available {
+                    option("Check for updates automatically", "Check daily and ask before installing a new version.",
+                           $updates.automaticChecks, id: "automaticChecks")
+                    Hairline()
+                }
+                HStack {
+                    Text("PairSync \(version)").fontWeight(.semibold)
+                    Spacer()
+                    if updates.available {
+                        Button {
+                            onRequestCheck()
+                            dismiss()
+                        } label: {
+                            Label("Check for Updates…", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(ActionStyle(.secondary, height: 32))
+                        .disabled(!updates.readyToCheck)
+                        .accessibilityIdentifier("settings.check")
+                    }
+                }
+                if !updates.available {
+                    Text("Automatic updates are available in the signed distribution build.")
+                        .foregroundStyle(Ink.secondary)
+                }
+            }
+            if updates.available {
+                Text("Installation waits for active previews, transfers, and restores to finish.")
+                    .foregroundStyle(Ink.secondary)
+            }
+            Text("Update rsync separately through Homebrew or MacPorts.").foregroundStyle(Ink.secondary)
+        }
+    }
+
+    private var shortcuts: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            card {
+                shortcut("Action", "Left / →", "Right / ←")
+                    .fontWeight(.semibold)
+                Hairline()
+                shortcut("Preview Update", "⇧⌘S", "⌥⌘S")
+                shortcut("Preview Mirror", "⇧⌘F", "⌥⌘F")
+                shortcut("Focus pane", "⌘1", "⌘2")
+                shortcut("Connect or disconnect SSH", "⇧⌘K", "⌥⌘K")
+                shortcut("Select all visible", "⇧⌘A", "⌥⌘A")
+                shortcut("Deselect all", "⇧⌘N", "⌥⌘N")
+            }
+            card {
+                shortcut("Quick sync", "", "⌥-click Preview")
+                shortcut("Smaller or larger view", "⌘−", "⌘+")
+                shortcut("Toggle a check", "", "Space")
+                shortcut("Open a folder or preview a file", "", "Return")
+                shortcut("Go to the enclosing folder", "", "⌘↑")
+                shortcut("Quick Look", "", "⌘Y")
+                shortcut("Filter preview", "", "⌘F")
+                shortcut("Undo last sync", "", "⌥⌘Z")
+                shortcut("Cancel or dismiss", "", "Esc")
+            }
+            Text("Option-click skips review for ordinary copies. Matching files can be overwritten immediately. Deletions and type replacements still require approval.")
+            Text("Shift-click or use ⇧↑ and ⇧↓ for a range. Hold ⌘ with Shift to add another range. ⌘A selects all visible items in the focused pane.")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func shortcut(_ label: String, _ left: String, _ right: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(left).foregroundStyle(Ink.secondary)
+            Text(right).foregroundStyle(Ink.secondary).frame(width: 130, alignment: .trailing)
+        }
+    }
+
+    private var about: some View {
+        VStack(spacing: 12) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 110, height: 110)
+                .accessibilityHidden(true)
+            Text("PairSync").font(.system(size: 23, weight: .semibold))
+            Text("Version \(version)").foregroundStyle(Ink.secondary)
+            card {
+                HStack {
+                    Text("Installed rsync").fontWeight(.semibold)
+                    Spacer()
+                    Text(rsyncTool).foregroundStyle(Ink.secondary).textSelection(.enabled)
+                }
+                if rsyncTool == "/usr/bin/rsync" {
+                    Text("Install rsync 3 with Homebrew or MacPorts.").foregroundStyle(Ink.caution)
+                }
+            }
+            .padding(.top, 12)
+            Text("For SSH, enter user@host or a config alias. Verify the host fingerprint in Terminal first. PairSync requires a login without password prompts.")
+                .foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+    }
+
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12, content: content)
+            .padding(.horizontal, 17).padding(.vertical, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Ink.canvas, in: .rect(cornerRadius: 13))
+            .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Ink.line).allowsHitTesting(false) }
+    }
+
+    private func option(_ title: String, _ detail: String, _ binding: Binding<Bool>, id: String) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).fontWeight(.semibold)
+                Text(detail).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityHidden(true)
+            Spacer(minLength: 4)
+            Toggle(title, isOn: binding)
+                .labelsHidden().toggleStyle(.switch)
+                .accessibilityLabel(title)
+                .accessibilityHint(detail)
+                .accessibilityIdentifier("settings.\(id)")
+        }
+    }
+}
+
+private struct ThemeSample: View {
+    let theme: AppTheme
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach([true, false], id: \.self) { left in
+                let dark = theme == .dark || (theme == .system && !left)
+                VStack(spacing: 4) {
+                    Rectangle().fill(.primary.opacity(0.08)).frame(height: 11)
+                    ForEach(0..<2, id: \.self) { index in
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder.fill").foregroundStyle(.cyan).font(.system(size: 9))
+                            Capsule().fill(.primary.opacity(0.26)).frame(height: 3)
+                        }
+                        .padding(.horizontal, 6).frame(height: 13)
+                        .background(index == 0 && left ? Color.blue.opacity(0.2) : .clear)
+                        .padding(.horizontal, 4)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .background(dark ? Color(white: 0.18) : Color.white)
+                .environment(\.colorScheme, dark ? .dark : .light)
+            }
+        }
+        .frame(height: 54)
+        .padding(6)
+        .background(Color.blue.opacity(0.21), in: .rect(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(selected ? Ink.accent : Ink.line, lineWidth: selected ? 2 : 1)
+        }
+        .contentShape(Rectangle())
     }
 }

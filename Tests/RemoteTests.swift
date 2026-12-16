@@ -118,6 +118,8 @@ final class RemoteTests: XCTestCase {
         let subfolder = try XCTUnwrap(pane.items.first)
         XCTAssertEqual(subfolder.name, "subfolder")
         pane.open(subfolder.path)
+        XCTAssertEqual(pane.visibleItems.first, subfolder)
+        XCTAssertEqual(pane.displayedEndpoint.dir, pane.home)
         try await waitFor { pane.isReady }
         XCTAssertEqual(pane.breadcrumbs.map(\.name), ["/", "~", "subfolder"])
         pane.goUp()
@@ -125,11 +127,60 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(pane.path, pane.home)
         pane.selectAll()
         pane.disconnect()
+        XCTAssertTrue(pane.visibleItems.isEmpty)
+        XCTAssertTrue(pane.displayedSelection.isEmpty)
+        XCTAssertNil(pane.displayedEndpoint.host)
+        XCTAssertFalse(pane.hasListing)
         try await waitFor { pane.isReady }
         XCTAssertNil(pane.remote)
         XCTAssertEqual(pane.path, root)
         XCTAssertTrue(pane.selection.isEmpty)
         XCTAssertEqual(pane.items.map(\.name), ["local"])
+    }
+
+    func testSlowSSHShowsOnlyTheCurrentRequestAndBlocksStaleActions() async throws {
+        let host = try await connect()
+        let root = try temporaryDirectory()
+        let ws = Workspace(leftPath: root, rightPath: root,
+                           recovery: RecoveryStore(root: URL(fileURLWithPath: root + "/recovery")))
+        defer { ws.stop() }
+        try await waitFor { ws.canPreview }
+        let pane = ws.left
+        pane.hostInput = host.name
+        pane.connect(ssh: host.ssh)
+        try await waitFor { pane.remote != nil && ws.canPreview }
+        let previous = pane.endpoint
+        let folder = try XCTUnwrap(pane.visibleItems.first)
+        pane.toggle(folder)
+        let checked = pane.selection
+        let delay = URL(fileURLWithPath: pane.home).deletingLastPathComponent().appendingPathComponent("delay")
+        try Data().write(to: delay, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: delay) }
+        let start = ContinuousClock.now
+        pane.open(folder.path)
+        XCTAssertFalse(pane.showsLoadingIndicator)
+        try await waitFor { pane.showsLoadingIndicator }
+        XCTAssertGreaterThanOrEqual(start.duration(to: .now), .milliseconds(150))
+        XCTAssertEqual(pane.displayedEndpoint, previous)
+        XCTAssertEqual(pane.displayedSelection, checked)
+        XCTAssertEqual(pane.visibleItems, [folder])
+        XCTAssertFalse(ws.canPreview)
+        XCTAssertTrue(ws.right.isReady)
+        ws.syncNow()
+        ws.requestDeletion(folder, on: .left)
+        XCTAssertFalse(ws.isWorking)
+        XCTAssertNil(ws.folderPrompt)
+        XCTAssertNil(ws.deletion)
+        try FileManager.default.removeItem(at: delay)
+        pane.returnToListing()
+        XCTAssertFalse(pane.showsLoadingIndicator)
+        try await waitFor { ws.canPreview }
+        XCTAssertEqual(pane.selection, checked)
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertEqual(pane.endpoint, previous)
+        XCTAssertFalse(pane.showsLoadingIndicator)
+        XCTAssertNil(pane.loadError)
+        XCTAssertEqual(pane.visibleItems, [folder])
     }
 
     func testListsLargeFolders() async throws {

@@ -7,11 +7,13 @@ import Observation
 final class FileBrowserViewModel {
     private(set) var endpoint: SyncEndpoint
     private(set) var items: [FileItem] = []
-    private(set) var visibleItems: [FileItem] = []
+    private var rows: [FileItem] = []
     private(set) var selection: Set<String> = []
     private(set) var selectionNeedsReview = false
     private(set) var revision = UUID()
     private(set) var isLoading = false
+    private(set) var showsLoadingIndicator = false
+    private(set) var hasListing = false
     private(set) var loadError: String?
     private(set) var isConnecting = false
     private(set) var editingConnection = false
@@ -20,10 +22,21 @@ final class FileBrowserViewModel {
         didSet { if oldValue != hostInput { connectError = nil } }
     }
 
+    /// Display only. Navigation invalidates the working set immediately, but
+    /// presents the last complete listing until its replacement can be drawn.
+    private struct Listing {
+        let endpoint: SyncEndpoint
+        let rows: [FileItem]
+        let selection: Set<String>
+        let hiddenCount: Int
+    }
+    private var previous: Listing?
+    private var loadingFrom: UUID?
     private var showHidden: Bool
     private var remoteHome = "/"
     private var localPath: String
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var indicatorTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var anchor: Int?
     @ObservationIgnored private var selectionBeforeRange: Set<String>?
@@ -39,11 +52,32 @@ final class FileBrowserViewModel {
     var path: String { endpoint.dir }
     var home: String { remote == nil ? NSHomeDirectory() : remoteHome }
     var isReady: Bool { !isLoading && !editingConnection && loadError == nil }
-    var hiddenCount: Int { items.count - visibleItems.count }
+    var displayedEndpoint: SyncEndpoint { previous?.endpoint ?? endpoint }
+    var displayedSelection: Set<String> { previous?.selection ?? selection }
+    var visibleItems: [FileItem] { previous?.rows ?? rows }
+    var hiddenCount: Int { previous?.hiddenCount ?? (items.count - rows.count) }
+    var hasPreviousListing: Bool { previous != nil }
+    var folderName: String { displayedEndpoint.folderName }
+
+    /// Only the listing that actually preceded this load can still be visible.
+    func isDisplaying(_ revision: UUID) -> Bool {
+        self.revision == revision || loadingFrom == revision
+    }
+
+    enum Column: String { case name = "Name", size = "Size", modified = "Modified" }
+    private(set) var sortColumn: Column = .name
+    private(set) var ascending = true
+
+    func sort(by column: Column) {
+        guard isReady else { return }
+        ascending = column == sortColumn ? !ascending : column == .name
+        sortColumn = column
+        updateVisibleItems()
+    }
 
     var breadcrumbs: [(name: String, path: String)] {
         var crumbs: [(name: String, path: String)] = []
-        var dir = path
+        var dir = displayedEndpoint.dir
         while dir != "/" && !dir.isEmpty {
             if dir == home { crumbs.append(("~", dir)); break }
             crumbs.append(((dir as NSString).lastPathComponent, dir))
@@ -60,9 +94,23 @@ final class FileBrowserViewModel {
 
     private func updateVisibleItems() {
         resetRange()
-        visibleItems = showHidden ? items : items.filter { !$0.isHidden }
+        rows = showHidden ? items : items.filter { !$0.isHidden }
+        if sortColumn != .name || !ascending {
+            let column = sortColumn, ascending = ascending
+            rows.sort { a, b in
+                if a.isDirectory != b.isDirectory { return a.isDirectory }
+                if column == .size, !a.isDirectory, a.size != b.size {
+                    return ascending ? a.size < b.size : a.size > b.size
+                }
+                if column == .modified, a.modified != b.modified {
+                    let left = a.modified ?? .distantPast, right = b.modified ?? .distantPast
+                    return ascending ? left < right : left > right
+                }
+                return column == .name ? FileItem.displayOrder(b, a) : FileItem.displayOrder(a, b)
+            }
+        }
         if !selection.isEmpty {
-            selection.formIntersection(visibleItems.map(\.id))
+            selection.formIntersection(rows.map(\.id))
             // Losing the last selection on refresh or hiding dotfiles must not
             // silently turn a targeted transfer into a whole-folder mirror.
             selectionNeedsReview = selection.isEmpty
@@ -143,21 +191,41 @@ final class FileBrowserViewModel {
     func goUp() { open((path as NSString).deletingLastPathComponent) }
     func goHome() { open(home) }
 
-    private func load(_ next: SyncEndpoint) {
+    /// A failed or cancelled open can return to the former folder. Re-read
+    /// that folder before allowing any operation on the displayed items.
+    func returnToListing() {
+        guard let previous else { return }
+        load(previous.endpoint, restoringSelection: true)
+    }
+
+    private func load(_ next: SyncEndpoint, restoringSelection: Bool = false) {
         loadTask?.cancel()
+        indicatorTask?.cancel()
+        showsLoadingIndicator = false
         resetRange()
+        if !isLoading { loadingFrom = revision }
         revision = UUID()
         if endpoint != next {
+            if endpoint.host != next.host {
+                // A disconnect must never leave private remote data onscreen.
+                previous = nil
+                hasListing = false
+            } else if previous == nil, hasListing {
+                previous = Listing(endpoint: endpoint, rows: rows, selection: selection, hiddenCount: hiddenCount)
+            }
             selection = []
             selectionNeedsReview = false
             items = []
-            visibleItems = []
+            rows = []
         }
-        // Refresh in place. Existing rows remain visible but are inactive
-        // until the new listing is complete. Navigation still clears them.
         endpoint = next
         isLoading = true
         loadError = nil
+        indicatorTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            self?.showsLoadingIndicator = true
+        }
         loadTask = Task { [weak self] in
             do {
                 let listed = if let host = next.host { try await host.list(next.dir) }
@@ -165,17 +233,23 @@ final class FileBrowserViewModel {
                 try Task.checkCancellation()
                 guard let self else { return }
                 items = listed
+                if restoringSelection, let previous, previous.endpoint == next { selection = previous.selection }
                 updateVisibleItems()
-                isLoading = false
+                previous = nil
+                hasListing = true
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 items = []
-                visibleItems = []
+                rows = []
                 if !selection.isEmpty { selectionNeedsReview = true }
                 selection = []
-                isLoading = false
+                hasListing = previous != nil
                 loadError = error.localizedDescription
             }
+            self?.indicatorTask?.cancel()
+            self?.showsLoadingIndicator = false
+            self?.loadingFrom = nil
+            self?.isLoading = false
         }
     }
 
@@ -229,6 +303,11 @@ final class FileBrowserViewModel {
 
     func stop() {
         loadTask?.cancel()
+        indicatorTask?.cancel()
         cancelConnect()
     }
+}
+
+extension SyncEndpoint {
+    var folderName: String { (dir as NSString).lastPathComponent.displayPath }
 }

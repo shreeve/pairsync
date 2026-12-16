@@ -73,6 +73,74 @@ final class ViewTests: XCTestCase {
         }
     }
 
+    func testOpeningFolderPreservesTheDisplayedFrameUntilTheListingArrives() async throws {
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        ws.chooseDirection(.rightToLeft)
+        let pane = ws.source
+        pane.selectAll()
+        try await withView(ContentView().environment(ws), size: NSSize(width: 920, height: 520)) { view in
+            @MainActor func frame() throws -> Data {
+                view.layoutSubtreeIfNeeded()
+                view.window?.displayIfNeeded()
+                let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: image)
+                return Data(bytes: try XCTUnwrap(image.bitmapData), count: image.bytesPerRow * image.pixelsHigh)
+            }
+
+            let before = try frame()
+            pane.open(pane.path + "/report")
+            // Stay on the main actor until the pending frame is captured.
+            // The listing task can't commit its result between these checks.
+            XCTAssertFalse(ws.canPreview)
+            XCTAssertEqual(try frame(), before)
+            try await waitFor { ws.canPreview }
+            XCTAssertEqual(pane.visibleItems.map(\.name), ["old"])
+            XCTAssertNotEqual(try frame(), before)
+        }
+    }
+
+    func testPreviewReadsOptionFromTheMouseClick() async throws {
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        let size = NSSize(width: 1224, height: 760)
+        for mode in SyncMode.allCases {
+            ws.chooseMode(mode)
+            for quick in [false, true] {
+                try await withView(ContentView().environment(ws), size: size) { view in
+                    // Deliver genuine AppKit events to our own invisible window.
+                    // An AXPress has no modifier flags. Never move the user's mouse.
+                    let window = try XCTUnwrap(view.window)
+                    window.alphaValue = 0
+                    window.ignoresMouseEvents = true
+                    window.orderBack(nil)
+                    defer { window.orderOut(nil) }
+                    try await Task.sleep(for: .milliseconds(100))
+                    let center = NSPoint(x: size.width - 120,
+                                         y: ws.browserSize.statusHeight + ws.browserSize.actionHeight / 2)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let click = try XCTUnwrap(NSEvent.mouseEvent(
+                            with: type, location: center, modifierFlags: quick ? .option : [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                        NSApp.postEvent(click, atStart: true)
+                        let event = try XCTUnwrap(NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp],
+                                                                  until: nil, inMode: .default, dequeue: true))
+                        XCTAssertEqual(event.windowNumber, window.windowNumber)
+                        NSApp.sendEvent(event)
+                    }
+                    try await Task.sleep(for: .milliseconds(80))
+                    let prompt = try XCTUnwrap(ws.folderPrompt)
+                    XCTAssertEqual(prompt.intent, quick ? .syncNow : .preview)
+                    XCTAssertEqual(prompt.plan.mode, mode)
+                    XCTAssertNil(ws.review)
+                    XCTAssertFalse(ws.isWorking)
+                    ws.dismissFolderPrompt()
+                }
+            }
+        }
+    }
+
     func testReviewCountsAndFilterLeaveApprovedScopeIntact() async throws {
         try requireTools()
         let ws = try await fixtures()

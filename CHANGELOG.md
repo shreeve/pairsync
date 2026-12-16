@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0 · December 16, 2026
+
+### Fit more files on screen
+
+- PairSync now gives both folders equal space. Choose **Mirror** or **Update**, set the direction between them, then use the blue Preview button.
+- Choose **Small**, **Medium** or **Large** in **View → View Size**. **⌘−** and **⌘+** adjust both panes. PairSync remembers your choice and starts in Large.
+- Opening a folder keeps the current list in place until the next one is ready. Slow connections show progress. If a folder won’t open, you can retry or go back.
+
+### Preview or go straight to copying
+
+- Preview shows both endpoints, transfer size and the count for each kind of change. Follow the copy through verification and review **Undo Last Sync** when it finishes.
+- Hold **Option** and click Preview to skip the review for ordinary copies. **Matching files can be overwritten immediately, even newer ones.** Deletions and type replacements still require approval. With nothing selected, PairSync always asks before syncing the whole folder.
+
 ## 0.8.3 · December 16, 2026
 
 ### See what each sync will do

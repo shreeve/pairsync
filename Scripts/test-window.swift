@@ -123,6 +123,19 @@ struct Window {
         }
     }
 
+    /// Exercise the packaged app's named quick action. ViewTests sends
+    /// actual click events with and without Option through AppKit.
+    func quickSync(_ mode: String) throws {
+        let button = try element("sync.preview", containing: "Preview \(mode)")
+        var actions: CFArray?
+        AXUIElementCopyActionNames(button, &actions)
+        guard let quick = (actions as? [String])?.first(where: { $0.hasPrefix("Name:\(mode) Now") }) else {
+            throw Failure("Missing \(mode) Now accessibility action")
+        }
+        try require(button.attribute(kAXEnabledAttribute) as? Bool == true &&
+                    AXUIElementPerformAction(button, quick as CFString) == .success, "Cannot start \(mode) Now")
+    }
+
     func submitHost(_ address: String) throws {
         try key(kVK_ANSI_K, [.maskCommand, .maskShift], focus: "left.address")
         let field = try element("left.address")
@@ -246,6 +259,7 @@ struct Fixture {
                 func automatic() -> Bool? {
                     ui.main?.find("settings.automaticChecks")?.attribute(kAXValueAttribute) as? Bool
                 }
+                try ui.element("settings.tab.Updates").press()
                 _ = try ui.element("settings.automaticChecks")
                 try require(automatic() == true, "Automatic update checks should default on")
                 try ui.element("settings.automaticChecks").press()
@@ -257,17 +271,19 @@ struct Fixture {
             }
         }
         if !large {
-            try ui.measure("Mirror and Update comparison") {
-                _ = try ui.element("preview.Mirror", containing: "Deletes extras")
-                _ = try ui.element("preview.Update", containing: "Keeps extras")
-                try ui.element("sync.compare").press()
-                _ = try ui.element("compare.Mirror", containing: "Deletes extra items")
-                _ = try ui.element("compare.Update", containing: "Keeps unrelated items")
-                _ = try ui.element("compare.warning", containing: "overwrite matching files")
-                try ui.key(kVK_Escape)
-                try wait("closing the comparison") { ui.main?.find("compare.warning") == nil }
-                try require(ui.main?.find("folder.title") == nil && ui.main?.find("review.title") == nil,
-                            "Viewing the comparison started a preview")
+            _ = try ui.element("chooseDestination")
+            try ui.measure("Settings tabs and Escape") {
+                try ui.element("settings").press()
+                _ = try ui.element("settings.theme")
+                _ = try ui.element("settings.viewSize")
+                try ui.element("settings.tab.Sync").press()
+                _ = try ui.element("settings.sparseFiles")
+                _ = try ui.element("settings.keepSelection")
+                try ui.element("settings.tab.Shortcuts").press()
+                try ui.element("settings.tab.About").press()
+                try ui.element("settings.tab.General").press()
+                _ = try ui.element("settings.viewSize")
+                try ui.key(kVK_Escape, focus: "settings")
             }
             try ui.measure("System, Light and Dark on the first menu") {
                 let menu = try ui.element("appearance")
@@ -309,6 +325,43 @@ struct Fixture {
         try ui.key(kVK_Space)
         try wait("clearing the selection") { ui.main?.find("left.selected") == nil }
         if !large {
+            try ui.measure("View size shortcuts preserve the selection") {
+                func rowHeight() -> CGFloat {
+                    guard let size = ui.main?.find("left.item.Add.txt")?.attribute(kAXSizeAttribute),
+                          CFGetTypeID(size) == AXValueGetTypeID() else { return 0 }
+                    var value = CGSize.zero
+                    return AXValueGetValue(size as! AXValue, .cgSize, &value) ? value.height : 0
+                }
+                try ui.key(kVK_Space)
+                _ = try ui.element("left.selected", containing: "1 selected")
+                let large = rowHeight()
+                try require(large > 0, "Missing row bounds")
+                try ui.key(kVK_ANSI_Minus, .maskCommand)
+                try wait("medium rows") { (1..<large).contains(rowHeight()) }
+                let medium = rowHeight()
+                try ui.key(kVK_ANSI_Minus, .maskCommand)
+                try wait("small rows") { (1..<medium).contains(rowHeight()) }
+                _ = try ui.element("left.selected", containing: "1 selected")
+                try ui.key(kVK_ANSI_Equal, commandShift)
+                try wait("medium rows again") { rowHeight() == medium }
+                try ui.key(kVK_ANSI_Equal, commandShift)
+                try wait("large rows again") { rowHeight() == large }
+                _ = try ui.element("left.selected", containing: "1 selected")
+                try ui.key(kVK_Space)
+                try wait("clearing after resizing") { ui.main?.find("left.selected") == nil }
+            }
+            try ui.measure("Mirror and Update comparison") {
+                _ = try ui.element("preview.Mirror", containing: "Deletes extras")
+                _ = try ui.element("preview.Update", containing: "Keeps extras")
+                try ui.element("sync.compare").press()
+                _ = try ui.element("compare.Mirror", containing: "Deletes extra items")
+                _ = try ui.element("compare.Update", containing: "Keeps unrelated items")
+                _ = try ui.element("compare.warning", containing: "overwrite matching files")
+                try ui.key(kVK_Escape)
+                try wait("closing the comparison") { ui.main?.find("compare.warning") == nil }
+                try require(ui.main?.find("folder.title") == nil && ui.main?.find("review.title") == nil,
+                            "Viewing the comparison started a preview")
+            }
             try ui.measure("Quick Look and range selection") {
                 try ui.key(kVK_ANSI_Y, .maskCommand)
                 _ = try ui.element("quicklook.name", containing: "Add.txt")
@@ -369,6 +422,30 @@ struct Fixture {
                             "The prompt swapped the reverse endpoints")
                 try ui.key(kVK_Escape, focus: "preview.Mirror")
                 try check(target, before)
+            }
+            try ui.measure("Preview action and guarded quick Mirror") {
+                try ui.element("arrow.right").press()
+                try ui.element("preview.Update").press()
+                _ = try ui.element("sync.preview", containing: "Preview Update")
+                try ui.element("sync.preview").press()
+                _ = try ui.element("folder.title", containing: "Preview the entire folder")
+                try ui.key(kVK_Escape, focus: "sync.preview")
+                try wait("returning to the browser") { ui.main?.find("folder.title") == nil }
+                try ui.element("preview.Mirror").press()
+                _ = try ui.element("sync.preview", containing: "Preview Mirror")
+                try ui.quickSync("Mirror")
+                _ = try ui.element("folder.title", containing: "Mirror the entire folder now")
+                _ = try ui.element("folder.warning", containing: "immediately")
+                try require(try ui.element("folder.from").help == from && ui.element("folder.to").help == to,
+                            "Refusing to quick sync unexpected endpoints")
+                try ui.element("folder.preview", containing: "Mirror Entire Folder").press()
+                _ = try ui.element("review.title", containing: "Review required for Mirror", seconds: 30)
+                _ = try ui.element("review.apply", containing: "bypass the Trash")
+                try check(target, before)
+                try ui.key(kVK_Escape, focus: "sync.preview")
+                try wait("cancelling destructive quick sync") { ui.main?.find("review.title") == nil }
+                try check(target, before)
+                try require(ui.main?.find("undo") == nil, "Quick sync silently applied the Mirror")
             }
         }
 
@@ -433,6 +510,8 @@ struct Fixture {
         try ui.measure("Sync with live log") {
             try ui.element("review.apply").press()
             _ = try ui.element("status", containing: "Sync completed", seconds: 180)
+            _ = try ui.element("result.title", containing: "Sync verified")
+            _ = try ui.element("result.detail", containing: target.lastPathComponent)
             _ = try ui.element("toggleLog", containing: "Hide Log")
             _ = try ui.element("undo")
             try require(ui.main?.find("left.selected") == nil, "Successful sync left source items checked")
@@ -450,11 +529,35 @@ struct Fixture {
                         "Refusing to restore from outside this run")
             try ui.element("review.apply", containing: "Undo Sync").press()
             _ = try ui.element("status", containing: "Last sync undone", seconds: 180)
+            _ = try ui.element("result.title", containing: "Restore verified")
         }
         try check(target, before)
         try check(source, files)
         try peer?.verify()
         try require(ui.main?.find("undo") == nil, "Undo remained enabled")
+        if !large {
+            try ui.measure("Quick Update and undo its verified changes") {
+                try ui.element("result.close").press()
+                try ui.element("preview.Update").press()
+                try ui.key(kVK_ANSI_A, commandShift)
+                _ = try ui.element("left.selected", containing: "2 selected")
+                _ = try ui.element("sync.preview", containing: "Preview Update")
+                try require(ui.main?.find("left.host")?.help == from && ui.main?.find("right.host")?.help == to,
+                            "Refusing to quick sync unexpected folders")
+                try ui.quickSync("Update")
+                _ = try ui.element("result.title", containing: "Sync verified", seconds: 60)
+                try check(target, files.merging(before) { new, _ in new })
+                try require(ui.main?.find("left.selected") == nil, "Quick sync left copied items checked")
+                try ui.element("undo").press()
+                try require(try ui.element("review.to").help == to && ui.element("review.from").help.hasPrefix(recovery),
+                            "Refusing to restore from outside this run")
+                try ui.element("review.apply", containing: "Undo Sync").press()
+                _ = try ui.element("status", containing: "Last sync undone", seconds: 60)
+                try check(target, before)
+                try check(source, files)
+                try peer?.verify()
+            }
+        }
     }
 }
 
@@ -488,7 +591,7 @@ func run() async throws {
             let window = Window(process: launched, app: AXUIElementCreateApplication(launched.processIdentifier))
             // A modal sheet can defer Quit. Never leave a preview or a
             // download open on the desktop if a window assertion fails.
-            for id in ["quicklook.close", "folder.cancel", "review.cancel", "cancelTransfer"] {
+            for id in ["settings.done", "left.cancel", "right.cancel", "quicklook.close", "folder.cancel", "review.cancel", "cancelTransfer"] {
                 if let cancel = window.main?.find(id) {
                     try? cancel.press()
                     try? wait("dismissing \(id)", seconds: 3) { window.main?.find(id) == nil }

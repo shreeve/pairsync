@@ -45,12 +45,18 @@ Already using the cask? Quit PairSync, then run `brew update` followed by `brew 
 
 Starting with 0.8.2, both installs support **PairSync → Check for Updates…**. PairSync checks GitHub daily through [Sparkle](https://sparkle-project.org/) and asks before installing. The updater verifies the signed feed and disk image and waits for any active sync, Undo or open review to finish before restarting. Turn off automatic checks in **Settings → Updates** if you prefer to update manually. Keep rsync current separately.
 
+## Adjust the browser
+
+Choose **View → View Size** or **Settings → General → View size**. **Large** is the default. Use **⌘−** for a smaller view or **⌘+** for a larger one. Both panes change together and PairSync remembers the size. **Small** fits 19 full rows in the default window, **Medium** fits 14 and **Large** fits 10. Reviews and warnings stay full size.
+
+When you open a folder, the previous list stays visible until the new one is ready. Its controls are inactive during the switch. For a slow connection, watch the status bar. If opening fails, choose **Retry** or **Back**.
+
 ## Choose what to copy
 
 1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder. Double-click a file to inspect it with **Quick Look**.
-2. Choose **→** or **←**. The arrows on **Mirror** and **Update** follow your choice. Check the **Source** and **Destination** labels. Only selections on the source side determine what gets copied.
+2. Set **→** or **←** between **Mirror** and **Update**. Check the **Source** and **Destination** labels and the arrow on Preview. Only selections on the source side determine what gets copied.
 3. Click to check or uncheck an item. **Shift-click** selects a range. **⌘-click** toggles another item and **⇧⌘-click** adds a separate range. **All** selects visible entries. A checked folder includes its hidden contents.
-4. Choose **Mirror** or **Update**. Click **?** beside **Preview sync** to compare them. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default. Review the endpoints, sizes and proposed changes before confirming the transfer.
+4. Choose **Mirror** or **Update**. Click **?** to compare them. Click **Preview Mirror** or **Preview Update** to review the endpoints, sizes and proposed changes. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default.
 5. After a verified sync, PairSync clears the source checks. To keep them, enable **Settings → Sync → Keep source items selected after a successful sync**. A cancelled or partial sync leaves them in place.
 
 | Button | Subtitle | What happens at the destination |
@@ -59,6 +65,10 @@ Starting with 0.8.2, both installs support **PairSync → Check for Updates…**
 | **+ Update** | Keeps extras | Copies new and changed files while keeping unrelated items. |
 
 **Both modes can overwrite files and replace objects of a different type.** A selected file can replace a folder with the same name. Sync operations bypass the Trash. PairSync saves affected destination items before making changes. Keep a separate backup of anything irreplaceable.
+
+### Skip the review with Option-click
+
+Hold **Option** over Preview. The button changes to **Update Now** or **Mirror Now**. Clicking it can immediately overwrite matching files, even newer ones. PairSync still calculates the changes, saves recovery copies and verifies the result. **Deletions or replacements of one type with another always open a review for approval.** An empty selection still requires explicit permission to sync the entire folder. Menu commands and keyboard shortcuts always preview.
 
 ## Review the preview
 
@@ -74,7 +84,7 @@ In the example above, **Mirror** would remove two files from `Archive/Artwork`. 
 - **Transfer** shows the combined size of the files rsync expects to write, including those inside folders. The example has nine changes but only five files to write, totaling 6.5 MB. Deletions, unchanged files, metadata and recovery copies are excluded.
 - The list puts **Delete** and **Replace** first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
 - Click the selection count to review the source names. Search and category filters only change the view. Confirming applies the entire preview.
-- By default, rsync compares regular files by size and modification time. Enable **Settings → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
+- By default, rsync compares regular files by size and modification time. Enable **Settings → Sync → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
 - Confirming skips a second full preview. PairSync saves recovery files, checks folder identities and metadata for affected entries, and limits the transfer to reviewed paths and their parent folders. Changes to those entries can require a fresh preview. Unlisted files stay out of the transfer, including Mirror deletions.
 - PairSync rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
 - A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.

@@ -35,7 +35,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 StrictModes no
 AllowUsers $(id -un)
-ForceCommand cd "$dir/home" && exec /bin/sh -c "\$SSH_ORIGINAL_COMMAND"
+ForceCommand cd "$dir/home" && { if test -f "$dir/delay"; then /bin/sleep 0.8; fi; exec /bin/sh -c "\$SSH_ORIGINAL_COMMAND"; }
 PidFile $dir/sshd.pid
 EOF
     /usr/sbin/sshd -D -f "$dir/sshd_config" -E "$dir/sshd.log" &

@@ -2,7 +2,7 @@ import Accessibility
 import SwiftUI
 
 enum WorkspaceFocus: Hashable {
-    case files(Side), address(Side), preview(SyncMode), undo, settings
+    case files(Side), address(Side), preview(SyncMode), action, undo, settings
 }
 
 typealias WorkspaceFocusBinding = FocusState<WorkspaceFocus?>.Binding
@@ -17,41 +17,56 @@ func announce(_ message: String) {
 
 struct ContentView: View {
     @Environment(Workspace.self) private var workspace
-    @AppStorage("appTheme") private var theme: AppTheme = .system
     @FocusState private var focus: WorkspaceFocus?
     @State private var returnFocus: WorkspaceFocus?
+    @State private var checkAfterSettings = false
 
     @ViewBuilder private var mainWindow: some View {
-        @Bindable var workspace = workspace
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            WindowHeader(focus: $focus)
+            HStack(spacing: 0) {
                 FileBrowserPane(side: .left, focus: $focus)
-                SyncControls(focus: $focus)
                 FileBrowserPane(side: .right, focus: $focus)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(minHeight: 360)
+            .overlay { Ink.line.frame(width: 1).allowsHitTesting(false) }
+            .frame(minHeight: 216)
             .disabled(workspace.locked)
 
+            if workspace.isWorking {
+                TransferBar()
+            } else if let result = workspace.transferResult {
+                TransferResultBar(result: result, focus: $focus)
+            } else {
+                SyncControls(focus: $focus) { intent in
+                    switch intent {
+                    case .preview: workspace.preview(workspace.mode)
+                    case .syncNow: workspace.syncNow()
+                    }
+                    if workspace.folderPrompt != nil || workspace.isWorking { returnFocus = .action }
+                }
+            }
+            statusBar
             if workspace.log.isVisible {
                 LogPanel(log: workspace.log)
-                    .frame(height: 190)
+                    .frame(minHeight: 96, idealHeight: 184, maxHeight: 184)
+                    .layoutPriority(1)
             }
-
-            Divider()
-            statusBar
         }
+        .foregroundStyle(Ink.text)
+        .background(Ink.canvas)
         .frame(minWidth: 920, minHeight: 520)
+        .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.paneFocus, $focus)
         .onChange(of: workspace.folderPrompt?.id) {
-            if let prompt = workspace.folderPrompt { returnFocus = .preview(prompt.plan.mode) }
+            if let prompt = workspace.folderPrompt, returnFocus != .action {
+                returnFocus = .preview(prompt.plan.mode)
+            }
         }
         .onChange(of: workspace.filePreview?.id) {
             if let preview = workspace.filePreview { returnFocus = .files(preview.side) }
         }
         .onChange(of: workspace.review?.id) {
-            if let review = workspace.review {
+            if let review = workspace.review, returnFocus != .action {
                 returnFocus = review.undo == nil ? .preview(review.preview.plan.mode) : .undo
             }
         }
@@ -59,6 +74,7 @@ struct ContentView: View {
             if let deletion = workspace.deletion { returnFocus = .files(deletion.side) }
         }
         .onChange(of: workspace.activity) {
+            if !workspace.isWorking && workspace.review == nil { returnFocus = nil }
             // Announce milestones once, never a stream of filenames.
             switch workspace.activity {
             case .idle where !workspace.locked: announce(workspace.status)
@@ -66,40 +82,29 @@ struct ContentView: View {
             default: break
             }
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Toggle(isOn: $workspace.showHidden) {
-                    Label("Show Hidden Files", systemImage: workspace.showHidden ? "eye" : "eye.slash")
-                }
-                .help("Show hidden files (⇧⌘.)")
-                .disabled(workspace.locked)
-
-                Menu {
-                    Picker("Appearance", selection: $theme) {
-                        ForEach(AppTheme.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } label: {
-                    Label("Appearance", systemImage: "circle.lefthalf.filled")
-                }
-                .help("Appearance")
-                .accessibilityIdentifier("appearance")
-
-                Button { workspace.showingSettings = true } label: {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .help("Settings (⌘,)")
-                .focused($focus, equals: .settings)
-                .disabled(workspace.locked)
-            }
-        }
     }
 
     var body: some View {
         @Bindable var workspace = workspace
+        let editor: Side? = workspace.left.editingConnection ? .left : workspace.right.editingConnection ? .right : nil
         mainWindow
-            .sheet(isPresented: $workspace.showingSettings, onDismiss: { focus = .settings }) { SettingsSheet() }
+            .accessibilityHidden(editor != nil)
+            .disabled(editor != nil)
+            .overlay {
+                if let editor {
+                    Color.black.opacity(0.2).ignoresSafeArea()
+                    ConnectionEditor(side: editor, focus: $focus)
+                }
+            }
+            .sheet(isPresented: $workspace.showingSettings, onDismiss: {
+                focus = .settings
+                if checkAfterSettings {
+                    checkAfterSettings = false
+                    workspace.updates.check()
+                }
+            }) {
+                SettingsSheet(onRequestCheck: { checkAfterSettings = true })
+            }
             .sheet(item: Binding(get: { workspace.filePreview }, set: { _ in workspace.dismissFilePreview() }),
                    onDismiss: restoreFocus) { request in
                 FilePreviewSheet(request: request)
@@ -124,25 +129,64 @@ struct ContentView: View {
     }
 
     private func restoreFocus() {
+        // The folder prompt can lead directly to a review on the same button.
+        guard !workspace.isWorking, workspace.review == nil else { return }
         if !workspace.locked { focus = returnFocus }
         returnFocus = nil
     }
 
     private var statusBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 14) {
             if workspace.isWorking {
-                ProgressView().controlSize(.regular).accessibilityHidden(true)
-                ActivityStatus()
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                if let step = workspace.activity.step {
+                    Text("Step \(step) of 3")
+                        .accessibilityIdentifier("transfer.step")
+                } else {
+                    Text(workspace.activity.rawValue)
+                }
+                Text(workspace.started, style: .timer)
+                    .monospacedDigit()
+                    .accessibilityLabel("Elapsed time")
+                Spacer()
+            } else if let pane = [workspace.left, workspace.right].first(where: { $0.loadError != nil }) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Ink.caution)
+                Text(pane.hasPreviousListing
+                     ? "Couldn’t open \(pane.endpoint.folderName). \(pane.folderName) is still open."
+                     : "Couldn’t open \(pane.endpoint.folderName).")
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(pane.loadError ?? "")
+                Button("Retry", action: pane.refresh)
+                    .accessibilityIdentifier("navigation.retry")
+                    .buttonStyle(ToolStyle(tint: Ink.link))
+                if pane.hasPreviousListing {
+                    Button("Back", action: pane.returnToListing).buttonStyle(ToolStyle(tint: Ink.link))
+                }
+                Spacer()
+            } else if let pane = [workspace.left, workspace.right].first(where: \.showsLoadingIndicator) {
+                Text("Opening \(pane.endpoint.folderName)…")
+                    .lineLimit(1).truncationMode(.middle)
+                    .accessibilityIdentifier("navigation.opening")
+                if pane.hasPreviousListing {
+                    Button("Cancel", action: pane.returnToListing)
+                        .keyboardShortcut(.cancelAction)
+                        .buttonStyle(ToolStyle(tint: Ink.link))
+                }
+                Spacer()
             } else {
-                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary).accessibilityHidden(true)
-                Text(workspace.status).accessibilityIdentifier("status")
+                let attention = workspace.statusNeedsAttention
+                Image(systemName: attention ? "exclamationmark.triangle" : "checkmark")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(attention ? Ink.caution : Ink.positive).accessibilityHidden(true)
+                Text(workspace.status).lineLimit(1).accessibilityIdentifier("status")
+                if let result = workspace.transferResult {
+                    let duration = Duration.seconds(result.elapsed).formatted(.units(allowed: [.hours, .minutes, .seconds],
+                                                                                  width: .abbreviated, maximumUnitCount: 2))
+                    Text(result.elapsed < 1 ? "·  Under a second" : "·  \(duration)")
+                }
                 Spacer()
             }
-            if workspace.activity.canCancel {
-                Button("Cancel", role: .cancel) { workspace.cancel() }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("cancelTransfer")
-            } else if workspace.hasUndo && !workspace.isWorking {
+            if workspace.hasUndo && !workspace.isWorking && workspace.transferResult == nil {
                 Button { workspace.undoLastSync() } label: {
                     Label("Undo Last Sync…", systemImage: "arrow.uturn.backward")
                 }
@@ -152,75 +196,17 @@ struct ContentView: View {
                 .help("Preview the changes needed to undo the last sync")
             }
             Button { workspace.log.isVisible.toggle() } label: {
-                Label(workspace.log.isVisible ? "Hide Log" : "Show Log", systemImage: "terminal")
+                Label(workspace.log.isVisible ? "Hide Log" : "Show Log", systemImage: "sidebar.right")
+                    .padding(.horizontal, 8)
             }
             .accessibilityIdentifier("toggleLog")
         }
-        .font(.callout)
-        .controlSize(.small)
-        .padding(.horizontal, 16)
-        .frame(height: 44)
-    }
-}
-
-private struct ActivityStatus: View {
-    @Environment(Workspace.self) private var workspace
-
-    var body: some View {
-        let progress = workspace.progress
-        VStack(spacing: 5) {
-            HStack(spacing: 10) {
-                Text(workspace.activity.rawValue)
-                    .fontWeight(.medium)
-                    .accessibilityIdentifier("activity")
-                Text(progress?.item ?? "")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let progress, progress.total > 0 {
-                    Text(progress.label)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("transfer.bytes")
-                }
-                Text(workspace.started, style: .timer)
-                    .monospacedDigit()
-                    .frame(width: 60, alignment: .trailing)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Elapsed time")
-            }
-            .lineLimit(1)
-            ProgressView(value: progress?.fraction)
-                .progressViewStyle(.linear)
-                .accessibilityLabel(workspace.activity.rawValue)
-        }
-    }
-}
-
-private struct DeleteSheet: View {
-    @Environment(Workspace.self) private var workspace
-    let request: Deletion
-
-    var body: some View {
-        let permanent = request.endpoint.host != nil
-        VStack(alignment: .leading, spacing: 14) {
-            Label(permanent ? "Delete permanently?" : "Move to Trash?", systemImage: "trash")
-                .font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-            Text((request.endpoint.label.withSlash + request.item.name).displayPath)
-                .font(.body.monospaced())
-                .textSelection(.enabled)
-            if permanent {
-                Text("This will permanently remove the item and any contents from the remote host. You can't undo this.")
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { workspace.dismissDeletion() }.keyboardShortcut(.cancelAction)
-                Button(permanent ? "Delete" : "Move to Trash", role: .destructive) { workspace.remove(request) }
-                    .accessibilityHint(permanent ? "Permanently deletes this item and its contents. You can’t undo this." : "Moves this item to the Trash.")
-            }
-        }
-        .padding(24)
-        .frame(width: 440)
+        .buttonStyle(ToolStyle())
+        .font(.system(size: workspace.browserSize.points(12, 12, 13)))
+        .foregroundStyle(Ink.secondary)
+        .padding(.horizontal, 25)
+        .frame(height: workspace.browserSize.statusHeight)
+        .background { ChromeBar() }
+        .overlay(alignment: .top) { Hairline() }
     }
 }

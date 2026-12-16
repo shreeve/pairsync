@@ -10,49 +10,20 @@ struct FilePreviewSheet: View {
 
     private var asking: Bool { request.needsConsent && !confirmed }
 
+    private var info: String {
+        "\(request.item.size.formattedFileSize)  ·  \(request.endpoint.host?.name.displayPath ?? "This Mac")"
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "eye").font(.title2).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(request.item.name.displayPath)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(request.item.path.displayPath)
-                        .accessibilityIdentifier("quicklook.name")
-                    Text("\(request.endpoint.host?.name ?? "This Mac")  ·  \(request.item.size.formattedFileSize)")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(file != nil || failure != nil ? "Done" : "Cancel", action: close)
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("quicklook.close")
-            }
-            .padding(16)
-            Divider()
+        Group {
             if asking {
-                VStack(spacing: 14) {
-                    Text("Download \(request.item.size.formattedFileSize) for Quick Look?")
-                        .font(.title3.bold())
-                    Text("PairSync will remove the temporary copy from this Mac when you close the preview.")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("Download & Preview") { confirmed = true }
-                        .accessibilityIdentifier("quicklook.download")
-                }
-                .padding(24)
-            } else if let failure {
-                ContentUnavailableView("Can’t preview this file", systemImage: "eye.slash",
-                                       description: Text(failure))
-            } else if let file {
-                QuickLookView(url: file.url)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                downloadPrompt
             } else {
-                ProgressView(request.endpoint.host == nil ? "Opening preview…" : "Downloading a temporary copy…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                preview
             }
         }
-        .frame(width: asking ? 450 : 760, height: asking ? nil : 550)
+        .foregroundStyle(Ink.text)
+        .background(Ink.canvas)
         .onExitCommand(perform: close)
         .task(id: confirmed) {
             guard !asking else { return }
@@ -67,6 +38,77 @@ struct FilePreviewSheet: View {
             }
         }
         .onDisappear { file?.discardTemporaryCopy() }
+    }
+
+    private var downloadPrompt: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 16) {
+                    SheetIcon(symbol: "square.and.arrow.down", tone: .neutral)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Download for Quick Look?")
+                            .font(.system(size: 20, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        Text("\(request.item.name.displayPath)  ·  \(info)")
+                            .foregroundStyle(Ink.secondary)
+                            .lineLimit(2).truncationMode(.middle)
+                            .accessibilityIdentifier("quicklook.name")
+                    }
+                }
+                Hairline()
+                Text("Download a temporary copy of this remote file? PairSync removes the copy when Quick Look closes.")
+                    .font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(27)
+            SheetFooter {
+                Spacer()
+                Button("Cancel", action: close)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("quicklook.close")
+                    .buttonStyle(ActionStyle(.secondary))
+                Button("Download") { confirmed = true }
+                    .accessibilityIdentifier("quicklook.download")
+                    .buttonStyle(ActionStyle())
+            }
+        }
+        .frame(width: 524)
+    }
+
+    private var preview: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                FileIcon(fileName: request.item.name, size: 34)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(request.item.name.displayPath)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(request.item.path.displayPath)
+                        .accessibilityIdentifier("quicklook.name")
+                    Text(info).foregroundStyle(Ink.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer()
+                Button(file != nil || failure != nil ? "Done" : "Cancel", action: close)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("quicklook.close")
+                    .buttonStyle(ActionStyle(.secondary, height: 32))
+            }
+            .padding(.horizontal, 20)
+            .frame(height: 68)
+            .background(ChromeBar())
+            Hairline()
+            if let failure {
+                ContentUnavailableView("Can’t preview this file", systemImage: "eye.slash",
+                                       description: Text(failure))
+            } else if let file {
+                QuickLookView(url: file.url)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView(request.endpoint.host == nil ? "Opening preview…" : "Downloading a temporary copy…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(width: 760, height: 550)
     }
 
     private func close() {
