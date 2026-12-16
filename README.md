@@ -1,8 +1,45 @@
-# PairSync
+<h1 align="center">
+  <img src="Resources/icon.svg" width="80" alt=""><br>
+  PairSync
+</h1>
 
-PairSync is a two-pane macOS app for copying files in one direction at a time. Browse two local folders or connect one pane to another Mac over SSH. Every sync starts with a preview, including transfers started from the keyboard.
+<p align="center">
+  Sync two folders on your Mac or over SSH. Preview every change and undo the last verified sync.
+</p>
 
-![PairSync showing a source folder and a destination folder](pairsync.jpg)
+<p align="center">
+  <a href="https://github.com/shreeve/pairsync/releases/latest"><strong>Download for macOS</strong></a> ·
+  <a href="#install-and-run">Homebrew</a> ·
+  <a href="#shortcuts">Shortcuts</a> ·
+  <a href="CHANGELOG.md">What's new</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pairsync.jpg">
+  <img src="Docs/browser-light.png" alt="Four items selected in Studio on the left, ready to preview a sync to Archive on the right.">
+</picture>
+
+## Install and run
+
+**Apple silicon · macOS 27 or later · rsync 3**
+
+The app and disk image are signed with Developer ID and notarized by Apple.
+
+### Homebrew
+
+Homebrew installs PairSync and its rsync dependency together.
+
+```sh
+brew install --cask shreeve/tap/pairsync
+```
+
+Already using the cask? Quit PairSync, then run `brew update` followed by `brew upgrade --cask shreeve/tap/pairsync`.
+
+### Direct download
+
+1. Install rsync 3 with `brew install rsync` or `sudo port install rsync`. PairSync looks in `/opt/homebrew/bin` and `/opt/local/bin`. The remote Mac can use Apple's built-in rsync.
+2. Download the DMG from [GitHub Releases](https://github.com/shreeve/pairsync/releases/latest). Each release includes a matching `.dmg.sha256` file and instructions for verifying the download.
+3. Open the image, drag PairSync to Applications, eject the image and open PairSync from Applications.
 
 ## Choose what to copy
 
@@ -18,6 +55,25 @@ PairSync is a two-pane macOS app for copying files in one direction at a time. B
 
 **Both modes can overwrite files and replace objects of a different type.** A selected file can replace a folder with the same name. Sync operations bypass the Trash. PairSync saves affected destination items before making changes. Keep a separate backup of anything irreplaceable.
 
+## Review the preview
+
+In the example above, **Force** would remove two files from `Archive/Artwork`. The unselected `Drafts` folder in Archive stays untouched. To keep both artwork files, cancel and preview **Slurp** instead.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Docs/preview-dark.png">
+    <img src="Docs/preview-light.png" width="730" alt="Force preview from Studio to Archive. Nine changes include deleting Rough sketch.png and Old logo.svg from Artwork.">
+  </picture>
+</p>
+
+- The list puts **Delete** and **Replace** first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
+- Click the selection count to review the source names. Search and category filters only change the view. Confirming applies the entire preview.
+- By default, rsync compares regular files by size and modification time. Enable **Settings → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
+- PairSync checks the folders and repeats the preview after saving the recovery files. A changed plan or changed affected entries require a new review. It rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
+- A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.
+
+PairSync uses rsync archive mode for both transfers and recovery. It copies selected symlinks as links, even when double-clicking them opens a folder. Affected file contents are checked by checksum before automatic undo becomes available. Neither operation captures every macOS ACL, extended attribute, resource fork or hard-link relationship.
+
 ## Undo a sync
 
 Choose **Sync → Undo Last Sync…** or click **Undo Last Sync…** in the status bar. Review the original destination and the proposed restore, then click **Undo Sync**. PairSync restores displaced files and removes the additions from that sync. It leaves unrelated paths alone. The review also works after restarting the app or navigating elsewhere. If the original destination was remote, connect either pane to the same SSH name first.
@@ -29,29 +85,6 @@ Only the most recent successfully verified sync has automatic undo. PairSync che
 For an older sync, a partial transfer or a conflict, choose **Sync → Show Recovery Files**. Open the dated folder and inspect `Before`. Copy the versions you need to a separate folder for comparison. `Recovery.json` lists the original destination and affected paths. Files added by the sync have no previous version. Dated copies remain until you remove them in Finder. Removing the latest copy prevents automatic undo.
 
 The recovery feature covers syncs. A separate context-menu **Delete Permanently** on an SSH host still deletes the item immediately after confirmation.
-
-## Review the preview
-
-- The list puts **Delete** and **Replace** first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
-- Click the selection count to review the source names. Search and category filters only change the view. Confirming applies the entire preview.
-- By default, rsync compares regular files by size and modification time. Enable **Settings → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
-- PairSync checks the folders and repeats the preview after saving the recovery files. A changed plan or changed affected entries require a new review. It rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
-- A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.
-
-PairSync uses rsync archive mode for both transfers and recovery. It copies selected symlinks as links, even when double-clicking them opens a folder. Affected file contents are checked by checksum before automatic undo becomes available. Neither operation captures every macOS ACL, extended attribute, resource fork or hard-link relationship.
-
-## Install and run
-
-Requires **Apple Silicon, macOS 27 or later and local rsync 3**. Install rsync with Homebrew (`brew install rsync`) or MacPorts (`sudo port install rsync`). PairSync checks `/opt/homebrew/bin/rsync` and `/opt/local/bin/rsync`. Apple's system rsync can act as a remote peer.
-
-Build from the repository root with Swift 6 and the macOS 27 SDK installed.
-
-```sh
-./Scripts/build-app.sh
-open dist/PairSync.app
-```
-
-Use `swift run PairSync` for development. See [LAUNCH.md](LAUNCH.md) for disk images, signing and release checks. Previously published builds may differ from this branch. See [GitHub Releases](https://github.com/shreeve/pairsync/releases) or the `shreeve/tap` Homebrew cask.
 
 ## Use SSH
 
@@ -86,6 +119,17 @@ Right-click an item to open, select or remove it. **Move to Trash** applies to i
 Use **↑** and **↓** to move without selecting, **Space** to toggle the current item, **Return** to open a folder and **⌘↑** to go up. **Home** and **End** jump to the first and last items. Each file list takes one Tab stop regardless of its size. With VoiceOver, use the file’s default action to toggle selection and the **Open folder** action to enter a directory.
 
 Use **⇧⌘.** to toggle hidden files, **⌘,** for Settings, **⌘F** to focus the filter in a preview and **⌥⌘Z** to review Undo Last Sync. **Esc** dismisses a preview or cancels an active transfer. A dismissed preview returns focus to its preview or undo button.
+
+## Build from source
+
+Build from the repository root with Swift 6 and the macOS 27 SDK installed.
+
+```sh
+./Scripts/build-app.sh
+open dist/PairSync.app
+```
+
+Use `swift run PairSync` for development. See [LAUNCH.md](LAUNCH.md) for disk images, signing and release checks.
 
 ## Test
 

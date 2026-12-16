@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.8.1 · Unreleased
+## 0.8.1 · December 15, 2026
+
+The first public release since 0.6.1 includes the previews and recovery features developed in 0.7.0 and 0.8.0. It requires **macOS 27 or later on Apple silicon**. The [Homebrew cask](https://github.com/shreeve/homebrew-tap/blob/main/Casks/pairsync.rb) installs rsync 3. The [direct download](https://github.com/shreeve/pairsync/releases/tag/v0.8.1) includes the signed, notarized disk image and a separate SHA-256 checksum.
 
 ### Browsing and review
 

@@ -63,3 +63,10 @@ syspolicy_check distribution dist/PairSync.app
 ```
 
 Transfer the final image to a Mac with no previous PairSync installation. Check its SHA-256 and ticket, open it with Gatekeeper enabled and copy the app to Applications. Eject the image and verify the installed signature, version and executable. Launch the installed app and try a preview, a small transfer and Undo Last Sync with disposable files. Distribute the verified image and its final checksum together. The build script does not publish releases or update the Homebrew cask.
+
+## Publish to GitHub and Homebrew
+
+1. Check that the release commit on `main` matches the tested build inputs. Tag that commit `v<version>` and push the tag.
+2. Draft a [GitHub release](https://github.com/shreeve/pairsync/releases) for that tag. Attach `PairSync-<version>.dmg` and `PairSync-<version>.dmg.sha256`. Compare both uploaded files with the verified originals before publishing. Check the public download again after publication.
+3. Update [the Homebrew cask](https://github.com/shreeve/homebrew-tap/blob/main/Casks/pairsync.rb) with the same version and final DMG hash. Keep the macOS, architecture and rsync requirements aligned with the app. Preserve Gatekeeper quarantine and leave recovery files out of `zap`.
+4. After publishing the tap, refresh it and run `brew audit --cask --strict --online shreeve/tap/pairsync` and `brew fetch --cask shreeve/tap/pairsync`. Verify a fresh cask install and its signature on a Mac without an existing PairSync installation.
