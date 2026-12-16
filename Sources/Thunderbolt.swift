@@ -117,7 +117,9 @@ extension RemoteHost {
             .components(separatedBy: "\0")
         guard metadata.count == 2, !metadata[0].isEmpty,
               let remote = ThunderboltRoute.Bridge(metadata[1]), bridge.reaches(remote) else { return nil }
-        let route = try await Command("/sbin/route", ["-n", "get", remote.address]).run().output()
+        // Ask about the interface we bind to. An unscoped lookup may select
+        // Wi-Fi when several interfaces have the same link-local subnet.
+        let route = try await Command("/sbin/route", ["-n", "get", "-ifscope", bridge.device, remote.address]).run().output()
         guard route.split(separator: "\n").contains(where: {
             $0.split(whereSeparator: \.isWhitespace).map(String.init) == ["interface:", bridge.device]
         }) else { return nil }
@@ -128,7 +130,7 @@ extension RemoteHost {
         var direct = ssh
         direct.thunderbolt = candidate
         let verify = #"""
-        device=$(/sbin/route -n get \#(bridge.address) | /usr/bin/awk '$1 == "interface:" { print $2 }')
+        device=$(/sbin/route -n get -ifscope \#(remote.device) \#(bridge.address) | /usr/bin/awk '$1 == "interface:" { print $2 }')
         [ "$device" = "\#(remote.device)" ] || exit 1
         printf '%s\0%s\0%s\0%s' "$(/usr/sbin/sysctl -n kern.bootsessionuuid)" "$(/usr/bin/id -un)" "$PWD" "$SSH_CONNECTION"
         """#

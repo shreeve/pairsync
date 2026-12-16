@@ -200,6 +200,11 @@ struct FileBrowserPane: View {
                         .foregroundStyle(Ink.link)
                         .fixedSize()
                         .help("Thunderbolt Bridge  ·  \(route.local) → \(route.peer)")
+                } else if endpoint.host?.isThisMac == true {
+                    Label("This Mac", systemImage: "desktopcomputer")
+                        .font(.system(size: size.points(10, 11, 12), weight: .medium))
+                        .fixedSize()
+                        .help("SSH is connected to this Mac. Disconnect to use a local folder.")
                 }
             }
         }
