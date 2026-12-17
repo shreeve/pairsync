@@ -14,8 +14,10 @@ struct LogPanel: View {
                 }
                 Spacer()
                 Toggle("Follow output", isOn: $follow)
+                    .controlFocus()
                     .accessibilityIdentifier("log.follow")
                 Button("Clear", action: log.clear).disabled(log.entries.isEmpty)
+                    .controlFocus()
                     .accessibilityIdentifier("log.clear")
             }
             .controlSize(.small)
@@ -24,6 +26,7 @@ struct LogPanel: View {
             .padding(.vertical, 6)
             Divider()
             LogTable(log: log, follow: $follow)
+                .controlFocus()
         }
     }
 }
@@ -38,6 +41,7 @@ private struct LogTable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let table = NSTableView()
+        table.focusRingType = .none
         table.headerView = nil
         table.style = .plain
         // Wrapping after a scroll changes the document height a second time,
@@ -52,6 +56,7 @@ private struct LogTable: NSViewRepresentable {
         table.setAccessibilityIdentifier("log.entries")
         table.setAccessibilityLabel("Transfer log")
         let scroll = NSScrollView()
+        scroll.focusRingType = .none
         scroll.hasVerticalScroller = true
         scroll.documentView = table
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.scrolled),

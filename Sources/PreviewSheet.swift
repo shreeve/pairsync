@@ -241,6 +241,7 @@ struct PreviewSheet: View {
                 }
             }
             .pickerStyle(.segmented).labelsHidden()
+            .controlFocus(radius: 16)
             .accessibilityIdentifier("review.kinds")
             Spacer(minLength: 0)
             HStack(spacing: 8) {
@@ -264,7 +265,8 @@ struct PreviewSheet: View {
             .frame(minWidth: 146, idealWidth: 216, maxWidth: 216, minHeight: 32)
             .foregroundStyle(Ink.secondary)
             .background(Ink.surface, in: .capsule)
-            .overlay { Capsule(style: .circular).strokeBorder(searching ? Ink.accent : Ink.edge) }
+            .overlay { Capsule(style: .circular).strokeBorder(Ink.edge) }
+            .overlay { FocusOutline(active: searching, radius: 16, inset: 0) }
         }
         .padding(.horizontal, 26)
         .frame(height: 58)

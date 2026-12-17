@@ -18,6 +18,7 @@ struct SettingsSheet: View {
     @Environment(Workspace.self) private var workspace
     @AppStorage("appTheme") private var theme: AppTheme = .system
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("showKeyboardFocus") private var showKeyboardFocus = false
     @State var section: SettingsSection = .general
     var onRequestCheck: () -> Void = {}
 
@@ -58,7 +59,7 @@ struct SettingsSheet: View {
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .overlay(alignment: .trailing) {
-                    Button("Done") { dismiss() }
+                    Button { dismiss() } label: { Text("Done").padding(.horizontal, 10) }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(ToolStyle(tint: Ink.link))
                         .fontWeight(.semibold)
@@ -78,6 +79,7 @@ struct SettingsSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .controlFocus(radius: 13)
                     .accessibilityLabel(tab.rawValue)
                     .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -94,7 +96,16 @@ struct SettingsSheet: View {
     private var general: some View {
         @Bindable var workspace = workspace
         return VStack(alignment: .leading, spacing: 14) {
-            heading("Appearance")
+            HStack {
+                heading("Appearance")
+                Spacer()
+                Toggle("Show keyboard focus", isOn: $showKeyboardFocus)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .controlFocus()
+                    .accessibilityIdentifier("settings.showKeyboardFocus")
+                    .help("Show outlines during keyboard navigation. Using the mouse hides them.")
+            }
             card {
                 HStack(spacing: 12) {
                     ForEach(AppTheme.allCases, id: \.self) { style in
@@ -108,6 +119,7 @@ struct SettingsSheet: View {
                 }
                 .labelsHidden().pickerStyle(.segmented)
                 .buttonSizing(.flexible)
+                .controlFocus(radius: 10)
                 .accessibilityIdentifier("settings.theme")
             }
             heading("Browser")
@@ -121,6 +133,7 @@ struct SettingsSheet: View {
                     .labelsHidden().pickerStyle(.segmented)
                     .buttonSizing(.flexible)
                     .frame(width: 263)
+                    .controlFocus(radius: 10)
                     .accessibilityIdentifier("settings.viewSize")
                 }
                 Hairline()
@@ -295,6 +308,7 @@ struct SettingsSheet: View {
             Spacer(minLength: 4)
             Toggle(title, isOn: binding)
                 .labelsHidden().toggleStyle(.switch)
+                .controlFocus(radius: 16)
                 .accessibilityLabel(title)
                 .accessibilityHint(detail)
                 .accessibilityIdentifier("settings.\(id)")

@@ -146,6 +146,7 @@ struct SyncControls: View {
             }
         }
         .pickerStyle(.segmented)
+        .controlFocus(radius: size.buttonHeight / 2 + 3)
         .labelsHidden()
         .controlSize(size == .large ? .extraLarge : .large)
         .buttonSizing(.flexible)
@@ -210,6 +211,7 @@ struct SyncControls: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint(choice.description + " Select this mode, then choose Preview.")
         .focused(focus, equals: .preview(choice))
+        .overlay { FocusOutline(active: focus.wrappedValue == .preview(choice), radius: size.buttonHeight / 2 + 3) }
         .help(choice.description)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: mode)
     }

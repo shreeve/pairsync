@@ -102,6 +102,7 @@ struct ToolStyle: ButtonStyle {
                     Capsule(style: .circular).fill(active ? Ink.accent.opacity(pressed ? 0.19 : 0.1) : .clear)
                 }
                 .contentShape(Capsule(style: .circular))
+                .overlay { FocusOutline(radius: style.height / 2 + 3) }
                 .onHover { hovering = $0 }
         }
     }
@@ -150,6 +151,7 @@ struct ActionStyle: ButtonStyle {
                     Capsule(style: .circular).fill(.black.opacity(!enabled ? 0 : pressed ? 0.2 : hovering ? 0.06 : 0))
                 }
                 .contentShape(Capsule(style: .circular))
+                .overlay { FocusOutline(radius: style.height / 2 + 3) }
                 .onHover { hovering = $0 }
         }
     }

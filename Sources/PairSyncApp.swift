@@ -9,6 +9,7 @@ struct PairSyncApp: App {
         Window("PairSync", id: "main") {
             ContentView()
                 .environment(workspace)
+                .modifier(KeyboardFocus())
                 .onAppear { workspace.updates.start() }
                 .onChange(of: theme, initial: true) { theme.apply() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in

@@ -73,6 +73,7 @@ struct FileBrowserPane: View {
                         .contentShape(Rectangle())
                     }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                    .controlFocus()
                     .help(endpoint.label.displayPath)
                     .accessibilityLabel(endpoint.label.displayPath)
                     .accessibilityIdentifier(side.identifier("host"))
@@ -167,6 +168,7 @@ struct FileBrowserPane: View {
                         Image(systemName: "ellipsis")
                     }
                     .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+                    .controlFocus()
                     .accessibilityLabel("Enclosing folders")
                 }
                 if let last = crumbs.last {
@@ -208,6 +210,7 @@ struct FileBrowserPane: View {
                 }
             }
         }
+        .controlFocus()
         .accessibilityHint("Open the root folder")
     }
 
@@ -217,6 +220,7 @@ struct FileBrowserPane: View {
             Text(crumb.name.displayPath).fontWeight(current ? .semibold : .regular)
                 .foregroundStyle(current ? Ink.text : Ink.secondary)
         }
+        .controlFocus()
         .help(crumb.path.displayPath)
         .accessibilityAddTraits(current ? .isSelected : [])
     }
@@ -266,6 +270,7 @@ private struct TotalStyle: ButtonStyle {
         configuration.label
             .fontWeight(.semibold)
             .opacity(configuration.isPressed ? 0.65 : 1)
+            .overlay { FocusOutline() }
     }
 }
 

@@ -174,6 +174,8 @@ Right-click an item to select or remove it. **Move to Trash** applies to individ
 | Select all visible items | ⇧⌘A | ⌥⌘A |
 | Deselect all | ⇧⌘N | ⌥⌘N |
 
+Turn on **Settings → General → Show keyboard focus** for a subtle outline when navigating with the keyboard. Using the mouse hides it. The setting is off by default and does not change shortcuts or selection.
+
 Use **↑** and **↓** to move, **Space** to toggle a checkmark and **⌘A** to select all visible items in the focused pane. Use **⇧↑** and **⇧↓** to extend or shrink a range. Hold **⌘** with Shift to keep earlier groups. **Home** and **End** jump to the first and last items.
 
 **Return** opens a folder or previews a file. **⌘Y** opens Quick Look. **⌘↑** goes up a folder. Each file list takes one Tab stop. With VoiceOver, use the default action to toggle selection or choose **Quick Look** or **Open folder**.

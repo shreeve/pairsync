@@ -124,7 +124,7 @@ struct FileList: View {
                 } description: {
                     Text(error).textSelection(.enabled)
                 } actions: {
-                    Button("Try Again") { pane.refresh() }
+                    Button("Try Again") { pane.refresh() }.controlFocus()
                 }
             } else if pane.hasListing {
                 if pane.hiddenCount > 0 {
@@ -132,6 +132,7 @@ struct FileList: View {
                         Label("No visible items", systemImage: "eye.slash")
                     } actions: {
                         Button("Show Hidden Files") { workspace.showHidden = true }
+                            .controlFocus()
                             .disabled(!pane.isReady)
                     }
                 } else {
@@ -186,8 +187,7 @@ struct FileList: View {
         return FileRow(item: item, selected: selected, alternate: !index.isMultiple(of: 2), compact: compact, size: size)
             .overlay {
                 if focused && index == cursor {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.link, lineWidth: 2)
-                        .allowsHitTesting(false)
+                    FocusOutline(active: true, radius: 8, inset: 0)
                 }
             }
             .gesture(RowClick { count, modifiers in

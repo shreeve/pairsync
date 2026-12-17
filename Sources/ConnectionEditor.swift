@@ -33,6 +33,7 @@ struct ConnectionEditor: View {
                 address
                 Toggle("Prefer Thunderbolt when available", isOn: $preferThunderbolt)
                     .toggleStyle(.checkbox)
+                    .controlFocus()
                     .accessibilityIdentifier(side.identifier("preferThunderbolt"))
                     .disabled(pane.isConnecting)
                     .help("Check for a direct Thunderbolt link when connecting by name. Enter an IP address to keep that route.")
@@ -49,6 +50,7 @@ struct ConnectionEditor: View {
                             .frame(height: 65)
                             .background(Ink.surface, in: .rect(cornerRadius: 8))
                         }
+                        .controlFocus()
                         .accessibilityIdentifier(side.identifier("details"))
                     }
                 } else {
@@ -119,8 +121,9 @@ struct ConnectionEditor: View {
             .background(Ink.surface, in: .rect(cornerRadius: 10))
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(focus.wrappedValue == .address(side) ? Ink.accent : Ink.edge, lineWidth: 2)
+                    .strokeBorder(Ink.edge)
                     .allowsHitTesting(false)
+                FocusOutline(active: focus.wrappedValue == .address(side), radius: 10, inset: 0)
             }
         }
     }

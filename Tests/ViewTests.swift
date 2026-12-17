@@ -38,6 +38,54 @@ final class ViewTests: XCTestCase {
         try await check(view)
     }
 
+    func testFocusOutlinesRequireOptInAndFollowInput() async throws {
+        struct Probe: View {
+            @Environment(\.showFocusOutline) var visible
+            let report: (Bool) -> Void
+            var body: some View {
+                Color.clear.onChange(of: visible, initial: true) { report(visible) }
+            }
+        }
+        let name = "PairSyncFocus.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var shown: Bool?
+        let probe = Probe { shown = $0 }.modifier(KeyboardFocus()).defaultAppStorage(defaults)
+        try await withView(probe, size: NSSize(width: 200, height: 100)) { view in
+            let window = try XCTUnwrap(view.window)
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+            try await waitFor { shown == false }
+
+            @MainActor func tab() throws {
+                let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: "\t",
+                    charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+                NSApp.sendEvent(key)
+            }
+            try tab()
+            try await Task.sleep(for: .milliseconds(60))
+            XCTAssertEqual(shown, false)
+            defaults.set(true, forKey: "showKeyboardFocus")
+            try await Task.sleep(for: .milliseconds(60))
+            try tab()
+            try await waitFor { shown == true }
+
+            let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero,
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            NSApp.sendEvent(click)
+            try await waitFor { shown == false }
+            try tab()
+            try await waitFor { shown == true }
+            defaults.set(false, forKey: "showKeyboardFocus")
+            try await waitFor { shown == false }
+        }
+    }
+
     func testSyncButtonsIdentifyWhichModeDeletesExtras() throws {
         let mirror = try XCTUnwrap(SyncMode.allCases.first { $0.rsyncFlags.contains("--delete") })
         let update = try XCTUnwrap(SyncMode.allCases.first { !$0.rsyncFlags.contains("--delete") })

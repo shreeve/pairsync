@@ -125,8 +125,8 @@ struct Window {
 
     /// Exercise the packaged app's named quick action. ViewTests sends
     /// actual click events with and without Option through AppKit.
-    func quickSync(_ mode: String) throws {
-        let button = try element("sync.preview", containing: "Preview \(mode)")
+    func quickSync(_ mode: String, title: String) throws {
+        let button = try element("sync.preview", containing: title)
         var actions: CFArray?
         AXUIElementCopyActionNames(button, &actions)
         guard let quick = (actions as? [String])?.first(where: { $0.hasPrefix("Name:\(mode) Now") }) else {
@@ -275,6 +275,7 @@ struct Fixture {
             try ui.measure("Settings tabs and Escape") {
                 try ui.element("settings").press()
                 _ = try ui.element("settings.theme")
+                _ = try ui.element("settings.showKeyboardFocus")
                 _ = try ui.element("settings.viewSize")
                 try ui.element("settings.tab.Sync").press()
                 _ = try ui.element("settings.sparseFiles")
@@ -433,7 +434,7 @@ struct Fixture {
                 try wait("returning to the browser") { ui.main?.find("folder.title") == nil }
                 try ui.element("preview.Mirror").press()
                 _ = try ui.element("sync.preview", containing: "Preview Mirror")
-                try ui.quickSync("Mirror")
+                try ui.quickSync("Mirror", title: "Preview Mirror")
                 _ = try ui.element("folder.title", containing: "Mirror the entire folder now")
                 _ = try ui.element("folder.warning", containing: "immediately")
                 try require(try ui.element("folder.from").help == from && ui.element("folder.to").help == to,
@@ -546,10 +547,9 @@ struct Fixture {
                 try ui.element("preview.Update").press()
                 try ui.key(kVK_ANSI_A, commandShift)
                 _ = try ui.element("left.selected", containing: "2 selected")
-                _ = try ui.element("sync.preview", containing: "Preview Update")
                 try require(ui.main?.find("left.host")?.help == from && ui.main?.find("right.host")?.help == to,
                             "Refusing to quick sync unexpected folders")
-                try ui.quickSync("Update")
+                try ui.quickSync("Update", title: "Sync 2 items")
                 _ = try ui.element("result.title", containing: "Sync verified", seconds: 60)
                 _ = try ui.element("toggleLog", containing: "Show Log")
                 try check(target, files.merging(before) { new, _ in new })
