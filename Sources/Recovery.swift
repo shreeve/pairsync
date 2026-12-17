@@ -252,8 +252,11 @@ struct RecoveryStore: Sendable {
 
         // Only a process holding the recovery lock may retire a previous
         // staging directory. Keep separate journals for disconnected peers.
-        var stageJournal: URL {
-            let peer = preview.plan.destination.host?.name ?? ""
+        var stageJournal: URL { journal(for: preview.plan.destination) }
+        var snapshotJournal: URL { journal(for: preview.plan.source) }
+
+        private func journal(for endpoint: SyncEndpoint) -> URL {
+            let peer = endpoint.host?.name ?? ""
             let hash = SHA256.hash(data: Data(peer.utf8)).map { String(format: "%02x", $0) }.joined()
             return store.root.appending(path: ".stage-" + hash)
         }

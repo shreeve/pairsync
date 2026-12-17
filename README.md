@@ -93,14 +93,17 @@ PairSync uses rsync archive mode for ordinary copies and recovery. It copies sel
 
 ## How PairSync chooses a transfer
 
-On an **Update** over SSH, PairSync can use up to four encrypted SFTP connections for each new regular file of at least 256 MiB. Both Macs need rsync 3 and compatible system Ruby. The destination must be on the same volume as its private temporary storage. Turn off **Settings → Sync → Accelerate large additions over SSH** to use rsync alone.
+PairSync uses rsync to compare the two sides. The **Thunderbolt** label shows which connection is active. During a copy, the badge beside the progress bar identifies the engine moving data. The completed transfer and **Show Log** record which engines contributed.
 
-For a verified Thunderbolt connection, enable **Settings → Sync → Use Whisk on Thunderbolt** as well. This option is off by default. Install Whisk 0.2 in Applications on the controlling Mac. Whisk may install or upgrade its command at `~/.local/bin/whisk` on the peer. The log identifies the chosen engine. Eligible pushes and pulls use a direct TLS stream with the existing SSH login. If Whisk is missing or incompatible, PairSync keeps using SFTP.
+- **Whisk** can send thousands of new files and folders in one encrypted stream. Choose **Update** and enable both **Settings → Sync → Accelerate additions over SSH** and **Use Whisk on Thunderbolt**. The second option is off by default. The preview bundles Whisk. Otherwise install Whisk 0.2 in Applications on the controlling Mac. Whisk uses the verified Thunderbolt login for setup and may install its helper at `~/.local/bin/whisk` on the peer.
+- **SFTP** can use up to four channels for eligible new files of at least 256 MiB when Whisk is unavailable or disabled.
+- **rsync** handles changes to existing files, so it can reuse matching blocks. It also handles small jobs, local copies, Mirror, Undo, and replacements. Turn off **Accelerate additions over SSH** to use rsync alone.
 
-- A matching file usually needs no content transfer. An existing file that changed stays with rsync so it can reuse matching blocks. Saving an older remote version for Undo can still involve copying that version to this Mac.
-- Sparse files, files whose samples compress well, symlinks, type replacements, Mirror, Undo and local copies stay with rsync. A mixed Update can use both methods.
-- PairSync stages new files privately, rechecks the approved changes, then creates each new file only if its name is still free. If SFTP or Whisk fails before publication, PairSync cleans up and rechecks the preview before falling back to rsync. Once publication starts, errors stop the sync. Check the log for partial changes.
-- The final checksum check covers every method. The result has one Undo record. After an interruption, the next eligible accelerated sync to the same destination Mac can clean up leftover staging files.
+PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](Docs/whisk-benchmark.md) for measured times.
+
+Acceleration requires rsync 3, compatible system Ruby, and a destination on the same volume as private temporary storage. Batches also require a source that supports APFS clones into temporary storage. PairSync checks the private clone against the preview and validates the received paths before publishing. Unsupported entries such as sparse files or links leaving a new folder can send the job back to rsync. PairSync also uses rsync for individual files that compress well.
+
+PairSync rechecks the preview before it creates anything in the destination. Each staged item requires a free name. If staging fails, PairSync discards the private copies and rechecks before trying rsync. Once publication begins, an error stops the sync. Check the log for partial changes. The final checksum check covers every engine and produces a single Undo record. After an interruption, the next eligible accelerated sync with the same Mac can clean up leftover staging files.
 
 ## Follow a transfer
 

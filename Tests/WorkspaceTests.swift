@@ -610,6 +610,8 @@ final class WorkspaceTests: XCTestCase {
             ws.apply(try XCTUnwrap(ws.review))
             try await waitFor { !ws.isWorking && ws.left.isReady }
             XCTAssertEqual(ws.status, "Sync completed")
+            XCTAssertNil(ws.transferEngine)
+            XCTAssertTrue(try XCTUnwrap(ws.transferResult).detail.hasPrefix("rsync  ·  "))
             XCTAssertEqual(ws.left.selection, left)
             XCTAssertEqual(ws.right.selection, keep ? right : [])
             ws.preview(.update)
@@ -860,6 +862,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(Set(ws.right.items.map(\.name)), ["café", "stale"])
         XCTAssertTrue(ws.log.entries.contains { $0.message.contains("café") })
         XCTAssertTrue(ws.log.entries.contains { $0.message.hasPrefix("$ ") && $0.message.contains(" -S ") })
+        XCTAssertEqual(ws.log.entries.dropLast().last?.message, "Transferred with rsync")
         XCTAssertEqual(ws.log.entries.last?.message, "✓ Sync completed")
         XCTAssertFalse(ws.log.isVisible, "A transfer must leave a collapsed log closed")
         XCTAssertTrue(ws.left.selection.isEmpty)

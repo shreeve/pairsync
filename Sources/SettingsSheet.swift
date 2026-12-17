@@ -150,12 +150,12 @@ struct SettingsSheet: View {
             }
             heading("Transfers")
             card {
-                option("Accelerate large additions over SSH",
+                option("Accelerate additions over SSH",
                        "Use parallel SFTP for eligible new files in Update. Turn off to use rsync for every file.",
                        $workspace.parallelTransfers, id: "parallelTransfers")
                 Hairline()
                 option("Use Whisk on Thunderbolt",
-                       "Use Whisk for eligible new files on a verified cable. Whisk can install its helper in ~/.local/bin on the other Mac.",
+                       "Copy new folders and large new files over a verified cable. Whisk can install its helper in ~/.local/bin on the other Mac.",
                        $workspace.useWhisk, id: "useWhisk")
                     .disabled(!workspace.parallelTransfers)
                 Hairline()

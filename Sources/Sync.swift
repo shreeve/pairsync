@@ -180,6 +180,8 @@ final class Workspace {
     private(set) var filePreview: FilePreview?
     private(set) var review: Review?
     private(set) var deletion: Deletion?
+    private var engines = [TransferEngine]()
+    private(set) var transferEngine: TransferEngine?
     private var progressDisplay: ProgressDisplay?
     var progress: TransferProgress? { progressDisplay?.visible }
     private(set) var transferTarget: SyncEndpoint?
@@ -388,6 +390,8 @@ final class Workspace {
         try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
         self.activity = undo == nil ? .transferring : .restoring
         self.progressDisplay = ProgressDisplay(total: preview.transferBytes)
+        self.engines = []
+        defer { self.transferEngine = nil }
         self.log.append(preview.plan.title)
         self.log.append("Transfer restricted to planned paths.")
 
@@ -397,7 +401,8 @@ final class Workspace {
             if transferStarted {
                 for pane in [self.left, self.right] where pane.endpoint == target { pane.refresh() }
                 let removed = preview.deletions == 0 ? "" : "  ·  \(preview.deletions.formatted()) removed"
-                let detail = verified ? "\(target.folderName)  ·  \(preview.transferSummary)\(removed)"
+                let engineNames = engines.map(\.rawValue).joined(separator: " + ")
+                let detail = verified ? "\(engineNames)  ·  \(target.folderName)  ·  \(preview.transferSummary)\(removed)"
                     : "Some changes may remain. Check the log and recovery files before trying again."
                 statusNeedsAttention = !verified
                 self.result = TransferResult(verified: verified, undo: undo != nil, destination: target,
@@ -411,8 +416,15 @@ final class Workspace {
                 try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
                 try Task.checkCancellation()
                 self.transferStarted = true
+                // A failed staging attempt contributes no files to the receipt.
+                if staged == 0 { self.engines.removeAll() }
                 self.progressDisplay = ProgressDisplay(total: preview.transferBytes, staged: staged)
                 self.log.append("$ " + command.display)
+            }
+        }, engineChanged: { engine in
+            await MainActor.run {
+                self.transferEngine = engine
+                if !self.engines.contains(engine) { self.engines.append(engine) }
             }
         }, notice: { message in
             await self.log.append(message)
@@ -444,6 +456,7 @@ final class Workspace {
                     self.source.clearAfterSync()
                 }
                 self.status = undo == nil ? "Sync completed" : "Last sync undone"
+                self.log.append("Transferred with " + engines.map(\.rawValue).joined(separator: " + "))
                 self.log.append("✓ \(self.status)")
             } catch {
                 self.status = undo == nil ? "Sync completed • Manual recovery only" : "Check restored files"

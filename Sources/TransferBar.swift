@@ -65,6 +65,15 @@ struct TransferBar: View {
                 }
                 .lineLimit(1).truncationMode(.middle)
                 .frame(width: bounds.size.width * 0.38, alignment: .leading)
+                if let engine = workspace.transferEngine, activity == .transferring || activity == .restoring {
+                    Label(engine.rawValue, systemImage: engine == .whisk ? "bolt.fill" : "arrow.left.arrow.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Ink.link)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Ink.accent.opacity(0.10), in: Capsule())
+                        .fixedSize()
+                        .accessibilityIdentifier("transfer.engine")
+                }
                 ProgressView(value: workspace.progress?.fraction)
                     .tint(Ink.accent)
                     .progressViewStyle(.linear)

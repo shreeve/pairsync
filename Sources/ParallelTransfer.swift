@@ -1,14 +1,25 @@
 import Foundation
 
+enum TransferEngine: String, Sendable {
+    case whisk = "Whisk"
+    case sftp = "SFTP"
+    case rsync = "rsync"
+}
+
 extension SyncPreview {
     /// The preview has already classified existing objects of a different
     /// type as replacements. Only additions have no rsync basis to reuse.
-    func parallelCandidates(minimum: Int64) -> [FileChange] {
+    var canAccelerate: Bool {
         guard plan.mode == .update, !hasDestructiveChanges,
               let host = plan.source.host ?? plan.destination.host,
               host.supportsBatchMetadata, host.rsyncPath != nil, host.rsync != .system,
-              FileManager.default.isExecutableFile(atPath: "/usr/bin/ruby") else { return [] }
-        if case .recovery = plan.scope { return [] }
+              FileManager.default.isExecutableFile(atPath: "/usr/bin/ruby") else { return false }
+        if case .recovery = plan.scope { return false }
+        return true
+    }
+
+    func parallelCandidates(minimum: Int64) -> [FileChange] {
+        guard canAccelerate else { return [] }
         return changes.filter { $0.kind == .add && $0.transfersFile && $0.size >= minimum }
     }
 }
@@ -18,19 +29,40 @@ extension RecoveryStore.PreparedSync {
     /// After the first publish attempt there is no retry or transport fallback.
     func runTransfer(accelerated: Bool, minimum: Int64 = 256 << 20, whisk: String? = nil,
                      willApply: @Sendable (Command, Int64) async throws -> Void,
+                     engineChanged: @Sendable (TransferEngine) async -> Void = { _ in },
                      notice: @Sendable (String) async -> Void = { _ in },
                      progress: @escaping @Sendable (Int64, String) async -> Void = { _, _ in },
                      stream: (@Sendable ([String], Bool, Int64) async -> Void)? = nil) async throws -> ToolResult {
-        let candidates = accelerated ? preview.parallelCandidates(minimum: minimum) : []
-        if !candidates.isEmpty, let host = preview.plan.source.host ?? preview.plan.destination.host {
-            _ = try await verifiedCommand()
-            let stage = ParallelStage(preview: preview, journal: stageJournal)
-            try await stage.retireInterruptedCopy()
+        if accelerated, preview.canAccelerate, let host = preview.plan.source.host ?? preview.plan.destination.host {
             let engine = await WhiskTransfer.available(whisk, host: host)
+            let trees = engine == nil ? [] : WhiskTree.candidates(preview.changes)
+            let covered = Set(trees.lazy.flatMap { $0.members.map(\.name) })
+            let candidates = preview.parallelCandidates(minimum: minimum).filter { !covered.contains($0.name) }
+            let stage = ParallelStage(preview: preview, journal: stageJournal)
+            let snapshot = ParallelStage(preview: preview, journal: snapshotJournal, isSnapshot: true)
+            if !trees.isEmpty || !candidates.isEmpty {
+                _ = try await verifiedCommand()
+                try await stage.retireInterruptedCopy()
+                try await snapshot.retireInterruptedCopy()
+            }
+            var batch: ParallelStage.StagedBatch?
             var entries = [ParallelStage.Entry]()
             var completed: Int64 = 0
             var channelLimit = 4
             do {
+                if let engine, !trees.isEmpty {
+                    let size = trees.reduce(Int64(0)) { $0 + $1.size }
+                    let label = trees.count == 1 ? trees[0].name.displayPath : "\(trees.count) new items"
+                    await notice("Staging \(label) with Whisk over Thunderbolt (\(covered.count) items)")
+                    await progress(0, label)
+                    batch = try await stage.stageTrees(trees, size: size, snapshot: snapshot, engine: engine, onCopy: {
+                        await engineChanged(.whisk)
+                    }) { bytes in
+                        await progress(bytes, label)
+                    }
+                    completed = size
+                    try await snapshot.discard()
+                }
                 for candidate in candidates {
                     try Task.checkCancellation()
                     guard let entry = try await stage.prepare(candidate, usingWhisk: engine != nil) else { continue }
@@ -40,6 +72,7 @@ extension RecoveryStore.PreparedSync {
                     let update: @Sendable (Int64) async -> Void = { bytes in
                         await progress(offset + bytes, candidate.displayPath)
                     }
+                    await engineChanged(engine == nil ? .sftp : .whisk)
                     if let engine {
                         await notice("Staging \(candidate.displayPath) with Whisk over Thunderbolt")
                         try await engine.copy(entry.file, sourceID: entry.sourceID, progress: update)
@@ -56,24 +89,31 @@ extension RecoveryStore.PreparedSync {
                     entries.append(try await stage.seal(entry))
                 }
             } catch {
+                if snapshot.recorded { try await snapshot.discard() }
                 if stage.recorded { try await stage.discard() }
                 try Task.checkCancellation()
                 await notice("Acceleration unavailable (\(error.localizedDescription)). Rechecking the preview before using rsync.")
                 entries.removeAll()
+                batch = nil
             }
-            if !entries.isEmpty {
+            if !entries.isEmpty || batch != nil {
                 let command: Command
+                let stagedNames = covered.union(entries.map(\.name))
                 do {
-                    command = try await verifiedCommand(excluding: Set(entries.map(\.name)))
+                    command = try await verifiedCommand(excluding: stagedNames)
                     try await willApply(command, completed)
                     try Task.checkCancellation()
-                    try await stage.publish(entries, beforeLaunch: beginTransfer)
+                    try await stage.publish(entries, batch: batch, beforeLaunch: beginTransfer)
                 } catch {
                     try await stage.discard()
                     throw error
                 }
                 try await stage.discard()
                 for entry in entries { await notice("Add  \(entry.name.displayPath)") }
+                if batch != nil { await notice("Published \(covered.count) items with Whisk") }
+                if preview.changes.contains(where: { ($0.transfersFile || $0.isLink) && !stagedNames.contains($0.name) }) {
+                    await engineChanged(.rsync)
+                }
                 let staged = completed
                 guard let stream else { return try await command.run() }
                 return try await command.run { await stream($0, $1, staged) }
@@ -81,6 +121,7 @@ extension RecoveryStore.PreparedSync {
         }
         let command = try await verifiedCommand()
         try await willApply(command, 0)
+        await engineChanged(.rsync)
         guard let stream else { return try await command.run() }
         return try await command.run { await stream($0, $1, 0) }
     }
@@ -88,11 +129,12 @@ extension RecoveryStore.PreparedSync {
 
 /// All writes before approval is rechecked go into an unpredictable, private
 /// directory. Never derive a cleanup path from a server reply or a filename.
-private struct ParallelStage: Sendable {
+struct ParallelStage: Sendable {
     let preview: SyncPreview
     let journal: URL
     var id = UUID()
-    private var root: String { "/private/tmp/pairsync-stage-" + id.uuidString }
+    var isSnapshot = false
+    var root: String { "/private/tmp/pairsync-stage-" + id.uuidString }
     var recorded: Bool { FileManager.default.fileExists(atPath: journal.path) }
 
     func retireInterruptedCopy() async throws {
@@ -101,11 +143,11 @@ private struct ParallelStage: Sendable {
         guard let previous = UUID(uuidString: String(decoding: data, as: UTF8.self)) else {
             throw UserError("The temporary transfer record is damaged. Check the recovery folder.")
         }
-        try await ParallelStage(preview: preview, journal: journal, id: previous).discard()
+        try await ParallelStage(preview: preview, journal: journal, id: previous, isSnapshot: isSnapshot).discard()
     }
 
-    private var source: SyncEndpoint { preview.plan.source }
-    private var target: SyncEndpoint { preview.plan.destination }
+    var source: SyncEndpoint { preview.plan.source }
+    var target: SyncEndpoint { preview.plan.destination }
 
     struct Entry: Sendable {
         let name: String
@@ -118,8 +160,8 @@ private struct ParallelStage: Sendable {
 
     // Both Macs run the same fixed helpers. Pass even awkward file names as
     // binary stdin and pin the working directory to the reviewed device/inode.
-    private func command(_ endpoint: SyncEndpoint, _ program: String, _ fields: [String],
-                         cleanup: Bool = false, beforeLaunch: (@Sendable () throws -> Void)? = nil) throws -> Command {
+    func command(_ endpoint: SyncEndpoint, _ program: String, _ fields: [String],
+                 cleanup: Bool = false, beforeLaunch: (@Sendable () throws -> Void)? = nil) throws -> Command {
         let dir = cleanup ? "/private/tmp" : endpoint.dir
         let id = try preview.folders.id(for: endpoint, source: endpoint == source)
         let body = Self.common + "\n" + (cleanup ? "" : "abort unless identity(File.stat('.')) == expected\n") + program
@@ -134,13 +176,17 @@ private struct ParallelStage: Sendable {
                        input: input, beforeLaunch: beforeLaunch)
     }
 
+    func record() throws {
+        if !recorded { try Data(id.uuidString.utf8).write(to: journal, options: .atomic) }
+    }
+
     func prepare(_ change: FileChange, usingWhisk: Bool) async throws -> Entry? {
         let answer = try await command(source, Self.probe, [change.name, String(change.size)]).run().output()
         if answer == "skip" { return nil }
         let info = answer.components(separatedBy: ":")
         guard info.count == 6, let mode = Int(info[2]), (0...0o777).contains(mode),
               info.allSatisfy({ Int64($0) != nil }) else { throw UserError("Unexpected file attributes.") }
-        if !recorded { try Data(id.uuidString.utf8).write(to: journal, options: .atomic) }
+        try record()
         let token = UUID().uuidString
         let made = try await command(target, Self.create, [token, String(change.size), usingWhisk ? "whisk" : "sftp"]).run().output()
         let upload = source.host == nil
@@ -168,20 +214,26 @@ private struct ParallelStage: Sendable {
                      sourceID: entry.sourceID, usingWhisk: entry.usingWhisk)
     }
 
-    func publish(_ entries: [Entry], beforeLaunch: @escaping @Sendable () throws -> Void) async throws {
+    func publish(_ entries: [Entry], batch: StagedBatch?, beforeLaunch: @escaping @Sendable () throws -> Void) async throws {
         let directories = preview.changes.filter { $0.isDirectory && $0.kind == .add }.map(\.name)
-        let input = [String(directories.count)] + directories + entries.flatMap(\.record)
-        _ = try await command(target, Self.publish, input, beforeLaunch: beforeLaunch).run().output()
+        var input = [String(directories.count)] + directories + entries.flatMap(\.record)
+        var program = Self.publish
+        if let batch {
+            input = [batch.token, batch.seal, String(batch.names.count)] + batch.names + input
+            program = Self.treeChecks + "\n" + Self.publishTrees + "\n" + program
+        }
+        _ = try await command(target, program, input, beforeLaunch: beforeLaunch).run().output()
     }
 
     func discard() async throws {
         // Cancellation must still reap the private files, including partials.
+        let endpoint = isSnapshot ? source : target
         try await Task.detached {
             do {
-                _ = try await command(target, Self.cleanup, [], cleanup: true).run().output()
+                _ = try await command(endpoint, Self.cleanup, [], cleanup: true).run().output()
                 try FileManager.default.removeItem(at: journal)
             } catch {
-                throw UserError("Couldn't remove temporary files at \(target.host?.name ?? "This Mac"):\(root). \(error.localizedDescription)")
+                throw UserError("Couldn't remove temporary files at \(endpoint.host?.name ?? "This Mac"):\(root). \(error.localizedDescription)")
             }
         }.value
     }
@@ -240,7 +292,7 @@ private struct ParallelStage: Sendable {
     end
     """#
 
-    private static let create = #"""
+    static let create = #"""
     token, size, engine = fields
     tmp = File.dirname(root)
     abort if (tmp + "/").start_with?(File.realpath(".") + "/") || Dir.pwd == "/"
@@ -248,6 +300,7 @@ private struct ParallelStage: Sendable {
     Dir.mkdir(root, 0700) unless File.exist?(root)
     private_dir(root)
     if engine == "whisk"
+      File.chown(nil, Process.gid, root) if token.start_with?("tree-")
       # Whisk creates a new file exclusively. Pin the private parent until seal.
       print identity(File.lstat(root))
       exit
@@ -311,22 +364,28 @@ private struct ParallelStage: Sendable {
     """#
 
     private static let cleanup = #"""
+    # Cloned folders may be read-only. Only change private directories,
+    # never a file or the target of a symlink.
+    def remove_tree(path)
+      s = File.lstat(path)
+      return File.unlink(path) unless s.directory?
+      abort unless s.owned?
+      File.lchmod(0700, path) unless s.mode & 0700 == 0700
+      Dir.each_child(path) { |child| remove_tree(path + "/" + child) }
+      Dir.rmdir(path)
+    end
     exit unless File.exist?(root)
     private_dir(root)
     Dir.each_child(root) do |token|
       path = root + "/" + token
-      if token.match?(/\A\.whisk-[a-zA-Z0-9]{6}\z/)
-        # Whisk may have been interrupted before its own atomic rename.
-        # Only a single regular file can be pending in this private directory.
-        private_dir(path)
-        Dir.each_child(path) do |member|
-          abort unless member == "root"
-          file = path + "/root"
-          s = File.lstat(file)
-          abort unless s.file? && s.owned? && s.nlink == 1
-          File.unlink(file)
+      if token.match?(/\A(?:tree-[A-F0-9-]{36}|\.whisk-[a-zA-Z0-9]{6})\z/)
+        # Only our private clone, staged tree, or interrupted Whisk container.
+        # Do not follow symlinks when removing entries.
+        if token.start_with?(".whisk-")
+          private_dir(path)
+          abort unless (Dir.children(path) - ["root"]).empty?
         end
-        Dir.rmdir(path)
+        remove_tree(path)
       else
         abort unless token.match?(/\A[A-F0-9-]{36}\z/)
         File.unlink(path)
