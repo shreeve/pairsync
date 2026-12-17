@@ -346,8 +346,18 @@ struct Fixture {
                 }
                 try ui.key(kVK_Space)
                 _ = try ui.element("left.selected", containing: "1 selected")
+                // macOS preferences can outlive the disposable home. Exercise
+                // the full range even when the installed app uses smaller rows.
+                let original = rowHeight()
+                try require(original > 0, "Missing row bounds")
+                var sizes = [original]
+                while rowHeight() < 31 && sizes.count < 3 {
+                    let current = rowHeight()
+                    try ui.key(kVK_ANSI_Equal, commandShift)
+                    try wait("enlarging the initial rows") { rowHeight() > current }
+                    sizes.append(rowHeight())
+                }
                 let large = rowHeight()
-                try require(large > 0, "Missing row bounds")
                 try ui.key(kVK_ANSI_Minus, .maskCommand)
                 try wait("medium rows") { (1..<large).contains(rowHeight()) }
                 let medium = rowHeight()
@@ -358,6 +368,11 @@ struct Fixture {
                 try wait("medium rows again") { rowHeight() == medium }
                 try ui.key(kVK_ANSI_Equal, commandShift)
                 try wait("large rows again") { rowHeight() == large }
+                for height in sizes.dropLast().reversed() {
+                    try ui.key(kVK_ANSI_Minus, .maskCommand)
+                    try wait("restoring the original view size") { rowHeight() == height }
+                }
+                try require(rowHeight() == original, "View size changed during the test")
                 _ = try ui.element("left.selected", containing: "1 selected")
                 try ui.key(kVK_Space)
                 try wait("clearing after resizing") { ui.main?.find("left.selected") == nil }
