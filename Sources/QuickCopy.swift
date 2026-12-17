@@ -4,7 +4,7 @@ import Foundation
 /// bypass planning. The ordinary preview owns every other selected name.
 struct QuickCopy: Sendable {
     enum Event: Sendable {
-        case copying(Int64)
+        case copying(WhiskTransfer.Sample)
         case checking
         case applying(Int64, Int64)
         case fallback(String)
@@ -60,7 +60,7 @@ struct QuickCopy: Sendable {
         do {
             let parent = try await stage.command(plan.destination, ParallelStage.create, [token, "0", "whisk"]).run().output()
             async let comparison = other?.preview()
-            await report(.copying(0))
+            await report(.copying(.init(bytes: 0)))
             let receipt = try await engine.copySelection(roots, source: plan.source, target: staged) {
                 await report(.copying($0))
             }

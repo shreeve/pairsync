@@ -7,11 +7,13 @@ final class QuickCopyTests: XCTestCase {
         let start = ContinuousClock.now
         var first: Double?
         var copy: Double?
+        var lastFile: WhiskTransfer.Sample?
         func update(_ event: QuickCopy.Event) {
             let seconds = (ContinuousClock.now - start) / .seconds(1)
             switch event {
-            case .copying(let bytes):
-                if bytes > 0, first == nil { first = seconds }
+            case .copying(let sample):
+                if sample.bytes > 0, first == nil { first = seconds }
+                if sample.path != nil { lastFile = sample }
             case .checking:
                 if copy == nil { copy = seconds }
             case .fallback(let reason): print("FAST fallback", reason)
@@ -89,6 +91,9 @@ final class QuickCopyTests: XCTestCase {
                 let copy = await timing.copy
                 print("FAST \(key) \(push ? "push" : "pull") first=\(first ?? -1) copy=\(copy ?? -1) total=\(total) bytes=\(receipt.bytes)")
                 XCTAssertNotNil(first)
+                let lastFile = await timing.lastFile
+                XCTAssertEqual(lastFile?.files, count + (large || mixed ? 0 : 1))
+                XCTAssertTrue(lastFile?.path?.hasPrefix(tree + "/") == true || lastFile?.path == "second/.dot")
                 XCTAssertEqual(receipt.files, count + (large ? 0 : 1))
                 XCTAssertEqual(receipt.bytes, Int64(count * size + (large ? 0 : 3)))
                 XCTAssertEqual(receipt.usedRsync, mixed)

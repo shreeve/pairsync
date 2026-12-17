@@ -405,7 +405,7 @@ final class Workspace {
             await MainActor.run {
                 if Task.isCancelled { return }
                 switch event {
-                case .copying(let bytes):
+                case .copying(let sample):
                     if self.transferEngine == nil {
                         self.log.append("Whisk • Copying new items over Thunderbolt")
                         self.activity = .transferring
@@ -413,7 +413,7 @@ final class Workspace {
                         self.transferEngine = .whisk
                         self.progressDisplay = ProgressDisplay(total: 0)
                     }
-                    self.progressDisplay?.update { $0.stage(bytes: bytes, name: "New items") }
+                    self.progressDisplay?.update { $0.stage(bytes: sample.bytes, name: sample.detail ?? "New items") }
                 case .applying(let staged, let total):
                     self.activity = .transferring
                     self.transferEngine = .rsync

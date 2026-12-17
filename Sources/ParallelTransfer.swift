@@ -57,8 +57,8 @@ extension RecoveryStore.PreparedSync {
                     await progress(0, label)
                     batch = try await stage.stageTrees(trees, size: size, snapshot: snapshot, engine: engine, onCopy: {
                         await engineChanged(.whisk)
-                    }) { bytes in
-                        await progress(bytes, label)
+                    }) { sample in
+                        await progress(sample.bytes, sample.detail ?? label)
                     }
                     completed = size
                     try await snapshot.discard()
@@ -75,7 +75,7 @@ extension RecoveryStore.PreparedSync {
                     await engineChanged(engine == nil ? .sftp : .whisk)
                     if let engine {
                         await notice("Staging \(candidate.displayPath) with Whisk over Thunderbolt")
-                        try await engine.copy(entry.file, sourceID: entry.sourceID, progress: update)
+                        try await engine.copy(entry.file, sourceID: entry.sourceID) { await update($0.bytes) }
                     } else {
                         await notice("Staging \(candidate.displayPath) over \(channels) SFTP channels")
                         try await SFTP.copy(entry.file, host: host, channels: channels, progress: update)

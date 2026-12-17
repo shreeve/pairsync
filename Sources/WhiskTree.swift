@@ -56,7 +56,7 @@ extension ParallelStage {
 
     func stageTrees(_ trees: [WhiskTree], size: Int64, snapshot: ParallelStage, engine: WhiskTransfer,
                     onCopy: @Sendable () async -> Void,
-                    progress: @escaping @Sendable (Int64) async -> Void) async throws -> StagedBatch {
+                    progress: @escaping @Sendable (WhiskTransfer.Sample) async -> Void) async throws -> StagedBatch {
         let token = "tree-" + UUID().uuidString
         let names = trees.map(\.name)
         let manifest = [".", "d"] + trees.enumerated().flatMap { $1.manifest(index: $0) }
@@ -71,7 +71,19 @@ extension ParallelStage {
         let file = SFTP.File(local: upload ? original : destination, remote: upload ? destination : original,
                              upload: upload, size: size, localID: "", sparse: false)
         await onCopy()
-        try await engine.copy(file, sourceID: nil, entries: manifest.count / 2, progress: progress)
+        try await engine.copy(file, sourceID: nil, entries: manifest.count / 2) { sample in
+            // The snapshot uses numeric root names. Show the reviewed paths in the UI.
+            var display = sample
+            if let path = sample.path {
+                let parts = path.split(separator: "/", maxSplits: 1)
+                if let first = parts.first, let index = Int(first), names.indices.contains(index) {
+                    display.path = names[index] + path.dropFirst(first.count)
+                } else {
+                    display.path = nil
+                }
+            }
+            await progress(display)
+        }
         let seal = try await command(target, Self.treeChecks + "\n" + Self.sealTree,
                                     [token, parent] + manifest).run().output()
         guard seal.count == 64, seal.allSatisfy(\.isHexDigit) else { throw UserError("Invalid folder receipt.") }
