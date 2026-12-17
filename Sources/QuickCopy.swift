@@ -19,7 +19,7 @@ struct QuickCopy: Sendable {
     private static let eligible = #"""
     fields.each_with_index do |name, i|
       s = File.lstat(name)
-      puts i if s.directory? || (s.file? && s.nlink == 1 && s.blocks * 512 >= s.size)
+      puts i if s.directory? || (s.file? && s.nlink == 1 && s.mode & 07000 == 0 && s.blocks * 512 >= s.size)
     end
     """#
 
@@ -27,22 +27,33 @@ struct QuickCopy: Sendable {
                     willPublish: @Sendable () async throws -> Void,
                     report: @escaping @Sendable (Event) async -> Void) async throws -> QuickCopy? {
         guard case .selection(let names) = plan.scope,
-              let host = plan.source.host ?? plan.destination.host,
-              host.supportsBatchMetadata, host.rsyncPath != nil, host.rsync != .system,
-              let engine = await WhiskTransfer.available(whisk, host: host) else { return nil }
+              let host = plan.source.host ?? plan.destination.host else { return nil }
+        if let reason = host.accelerationBlocker {
+            await report(.fallback(reason))
+            return nil
+        }
+        guard let engine = await WhiskTransfer.available(whisk, host: host, notice: {
+            await report(.fallback($0))
+        }) else { return nil }
         try requireRsync()
         try store.checkPlacement(plan)
         let folders = try await plan.validateFolders()
         let stage = ParallelStage(plan: plan, folders: folders, journal: store.journal(for: plan.destination))
         let occupied = try await plan.destination.existingPaths(names)
         let missing = names.filter { !occupied.contains($0) }
-        guard !missing.isEmpty, !copyOnly || occupied.isEmpty else { return nil }
+        guard !missing.isEmpty, !copyOnly || occupied.isEmpty else {
+            await report(.fallback("Selected names already exist at the destination."))
+            return nil
+        }
         let indices = try await stage.command(plan.source, eligible, missing).run().output()
         let roots = try indices.split(separator: "\n").map { value -> String in
             guard let i = Int(value), missing.indices.contains(i) else { throw RecoveryStore.invalid }
             return missing[i]
         }
-        guard !roots.isEmpty, !copyOnly || roots.count == names.count else { return nil }
+        guard !roots.isEmpty, !copyOnly || roots.count == names.count else {
+            await report(.fallback("Selection includes sparse, linked, or special files."))
+            return nil
+        }
         let selected = Set(roots)
         var namesCheck = DestinationNames(directory: plan.destination)
         for name in names { try namesCheck.insert(name) }

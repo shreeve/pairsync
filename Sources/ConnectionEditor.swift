@@ -26,7 +26,7 @@ struct ConnectionEditor: View {
                             .lineLimit(2).truncationMode(.middle)
                             .accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier(side.identifier(issue == nil ? "title" : "issue"))
-                        Text("\(side.rawValue) pane  ·  \(workspace.source === pane ? "Source" : "Destination")")
+                        Text("\(side.rawValue) pane")
                             .foregroundStyle(Ink.secondary)
                     }
                 }

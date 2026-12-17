@@ -218,11 +218,11 @@ struct PreviewSheet: View {
 
     private func endpoint(source: Bool) -> some View {
         let endpoint = source ? plan.source : plan.destination
-        let role = plan.isUndo ? (source ? "Recovery" : "Restore to") : (source ? "Source" : "Destination")
+        let role = plan.isUndo ? (source ? "Recovery" : "Restore to") : (source ? "From" : "To")
         return HStack(spacing: 12) {
             FileIcon(size: 36)
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(role) · \(endpoint.host?.name.displayPath ?? "This Mac")")
+                Text("\(role) · \(endpoint.machine.displayPath)")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.secondary)
                 Text(endpoint.dir.displayPath).font(.system(size: 14, weight: .semibold))
                     .textSelection(.enabled)

@@ -54,7 +54,7 @@ When you open a folder, the previous list stays visible until the new one is rea
 ## Choose what to copy
 
 1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder. Double-click a file to inspect it with **Quick Look**.
-2. Set **→** or **←** at the bottom of the window. Check the **Source** and **Destination** labels and the arrow on the action button. Only selections on the source side determine what gets copied.
+2. Set **→** or **←** at the bottom of the window. Each header stays with its machine and folder. The arrow points to the receiving folder. Check items on the side you’re copying from, then confirm **From** and **To** before proceeding.
 3. Click to check or uncheck an item. **Shift-click** selects a range. **⌘-click** toggles another item and **⇧⌘-click** adds a separate range. **All** selects visible entries. A checked folder includes its hidden contents.
 4. Click **Copy** for new items or **Sync** when any name already exists at the destination. The button changes automatically. With nothing checked, PairSync asks before using the entire folder, including hidden items. **Cancel** is the default.
 5. After a verified sync, PairSync clears the source checks. To keep them, enable **Settings → Sync → Keep source items selected after a successful sync**. A cancelled or partial sync leaves them in place.
@@ -105,7 +105,7 @@ PairSync checks the selected names first. With Whisk enabled on a verified cable
 
 For a reviewed sync that keeps extras, PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](Docs/whisk-benchmark.md) for measured times.
 
-Acceleration requires rsync 3, compatible system Ruby, and a destination on the same volume as private temporary storage. Reviewed batches also require a source that supports APFS clones into temporary storage. The direct path for missing items skips the source clone. Unsupported entries such as sparse files or links leaving a new folder can send the job back to rsync. PairSync also uses rsync for individual files that compress well.
+Acceleration requires rsync 3, compatible system Ruby, and a destination on the same volume as private temporary storage. Reviewed batches also require a source that supports APFS clones into temporary storage. The direct path for missing items skips the source clone. Unsupported entries such as sparse files or links leaving a new folder can send the job back to rsync. For a fully allocated large addition on a verified cable, Whisk takes priority even when an archive has a compressible header or padding. When choosing between parallel SFTP and rsync, PairSync favors rsync compression only if all three samples compress well. **Show Log** explains why a transfer used a fallback.
 
 PairSync rechecks the preview before it creates anything in the destination. Each staged item requires a free name. If staging fails, PairSync discards the private copies and rechecks before trying rsync. Once publication begins, an error stops the sync. Check the log for partial changes. The final checksum check covers every engine and produces a single Undo record. After an interruption, the next eligible accelerated sync with the same Mac can clean up leftover staging files.
 
@@ -141,7 +141,7 @@ In Terminal, verify that you trust the host key and can log in without an intera
 ssh -o BatchMode=yes user@host true
 ```
 
-Click **SSH**, enter `user@host` or a `~/.ssh/config` alias, then press Return. Use an alias for a custom port or jump host. PairSync uses your keys and SSH configuration. It has no password prompt. **Disconnect** restores the previous local folder.
+Click **SSH**, enter `user@host` or a `~/.ssh/config` alias, then press Return. If SSH cannot resolve a short name such as `alex@studio`, PairSync tries `alex@studio.local` once. Login failures, host key warnings, and connection timeouts stop the attempt. Use an alias for a custom port or jump host. PairSync uses your keys and SSH configuration. It has no password prompt. **Disconnect** restores the previous local folder.
 
 **Prefer Thunderbolt when available** is on by default. Plug in the cable before connecting, then enter the other Mac’s name (for example, `studio.local`). PairSync first logs in normally. If both Macs have active Thunderbolt Bridges on the same IPv4 network, it verifies a direct SSH route to the same Mac and account. A **Thunderbolt** label beside the host shows when PairSync selected that route. Browsing, transfers and Undo share the choice. Reconnect after attaching the cable. If the SSH pane says **This Mac**, disconnect that pane and use a local folder there.
 

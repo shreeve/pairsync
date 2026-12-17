@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class QuickCopyTests: XCTestCase {
-    private actor Timer {
+    actor Timer {
         let start = ContinuousClock.now
         var first: Double?
         var copy: Double?

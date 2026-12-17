@@ -45,6 +45,20 @@ struct SSHConnectionIssue: LocalizedError, Equatable, Sendable {
         self.init(reason: reason, host: host, detail: diagnostic)
     }
 
+    /// Retry only a lookup of the host the user entered. An SSH alias can
+    /// point to another hostname, and a jump host can fail its own lookup.
+    var localRetryName: String? {
+        guard reason == .name, let label = host.split(separator: "@").last,
+              label.utf8.count <= 63, label.lowercased() != "localhost",
+              !label.allSatisfy(\.isNumber),
+              label.wholeMatch(of: /[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/) != nil,
+              !detail.contains(where: \.isNewline),
+              detail.lowercased().hasPrefix("ssh: could not resolve hostname \(label.lowercased()):") else {
+            return nil
+        }
+        return host + ".local"
+    }
+
     var title: String {
         switch reason {
         case .address: "Check the SSH address"

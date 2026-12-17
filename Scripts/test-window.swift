@@ -432,13 +432,20 @@ struct Fixture {
             // Review the whole folder to include an optional deletion.
             try ui.key(kVK_ANSI_N, commandShift)
             try wait("deselecting all") { ui.main?.find("left.selected") == nil }
+            func checkMachineNames() throws {
+                _ = try ui.element("left.machine", containing: peer?.name ?? "This Mac")
+                _ = try ui.element("right.machine", containing: "This Mac")
+            }
+            try checkMachineNames()
             try ui.element("arrow.left").press()
             _ = try ui.element("directionLabel", containing: "Right to left")
             _ = try ui.element("sync.preview", containing: "Right to left")
             _ = try ui.element("right.pane", containing: "source")
+            try checkMachineNames()
             try ui.element("arrow.right").press()
             _ = try ui.element("directionLabel", containing: "Left to right")
             _ = try ui.element("sync.preview", containing: "Left to right")
+            try checkMachineNames()
 
             try ui.measure("Whole-folder prompt and safe default") {
                 try ui.key(kVK_ANSI_S, commandShift)
@@ -629,7 +636,19 @@ struct Fixture {
                 try require(confirm.attribute(kAXValueAttribute) as? Bool == false, "Copy opt-out wasn't saved")
                 try confirm.press()
                 try wait("turning confirmation back on") { confirm.attribute(kAXValueAttribute) as? Bool == true }
-                try ui.key(kVK_Escape, focus: "settings")
+                // With SSH connected, AXFocusedUIElement can identify an
+                // enclosing group. Check the actual button and exercise Space.
+                func dismissSettings() throws {
+                    try ui.key(kVK_Escape)
+                    try wait("focus restored to Settings") {
+                        ui.main?.find("settings.done") == nil &&
+                        ui.main?.find("settings")?.attribute(kAXFocusedAttribute) as? Bool == true
+                    }
+                }
+                try dismissSettings()
+                try ui.key(kVK_Space)
+                _ = try ui.element("settings.done")
+                try dismissSettings()
             }
         }
     }

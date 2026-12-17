@@ -86,6 +86,23 @@ final class ListingTests: XCTestCase {
         XCTAssertEqual(RemoteHost("myalias")?.name, "myalias")
     }
 
+    func testLocalRetryOnlyForUnresolvedShortHost() {
+        func lookup(_ host: String, failed: String? = nil) -> String? {
+            let name = failed ?? String(host.split(separator: "@").last!)
+            let diagnostic = "ssh: Could not resolve hostname \(name): Name or service not known\r\n"
+            return SSHConnectionIssue(host: host, diagnostic: diagnostic)?.localRetryName
+        }
+        XCTAssertEqual(lookup("dude"), "dude.local")
+        XCTAssertEqual(lookup("alex.s@Pop-2", failed: "pop-2"), "alex.s@Pop-2.local")
+        for host in ["dude.local", "studio.example", "host.", "169.254.1.2", "localhost", "127", "user@a.local"] {
+            XCTAssertNil(lookup(host), host)
+        }
+        XCTAssertNil(lookup("studio", failed: "jump"))
+        XCTAssertNil(lookup("studio", failed: "real.example"))
+        let warning = "ssh: Could not resolve hostname studio: Name or service not known\nHost key verification failed."
+        XCTAssertNil(SSHConnectionIssue(host: "studio", diagnostic: warning)?.localRetryName)
+    }
+
     func testSSHIssuesOfferGuidanceAndPreserveTheDiagnostic() throws {
         let cases: [(String, SSHConnectionIssue.Reason, String)] = [
             ("ssh: Could not resolve hostname laptop: nodename nor servname provided, or not known", .name, "Sharing"),
@@ -103,6 +120,7 @@ final class ListingTests: XCTestCase {
             XCTAssertThrowsError(try result.sshOutput(for: "laptop", connecting: true)) { error in
                 let issue = error as? SSHConnectionIssue
                 XCTAssertEqual(issue?.reason, reason, message)
+                XCTAssertEqual(issue?.localRetryName, reason == .name ? "laptop.local" : nil, message)
                 XCTAssertEqual(issue?.detail, message)
                 XCTAssertTrue(error.localizedDescription.contains(hint))
                 XCTAssertTrue(error.localizedDescription.contains("laptop"))

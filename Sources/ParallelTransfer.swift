@@ -6,20 +6,26 @@ enum TransferEngine: String, Sendable {
     case rsync = "rsync"
 }
 
+extension RemoteHost {
+    var accelerationBlocker: String? {
+        guard supportsBatchMetadata else { return "The peer lacks batch metadata support." }
+        guard rsyncPath != nil, rsync != .system else { return "The peer needs rsync 3." }
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/ruby") else { return "System Ruby is unavailable." }
+        return nil
+    }
+}
+
 extension SyncPreview {
-    /// The preview has already classified existing objects of a different
-    /// type as replacements. Only additions have no rsync basis to reuse.
-    var canAccelerate: Bool {
-        guard plan.mode == .update, !hasDestructiveChanges,
-              let host = plan.source.host ?? plan.destination.host,
-              host.supportsBatchMetadata, host.rsyncPath != nil, host.rsync != .system,
-              FileManager.default.isExecutableFile(atPath: "/usr/bin/ruby") else { return false }
-        if case .recovery = plan.scope { return false }
-        return true
+    var accelerationBlocker: String? {
+        if case .recovery = plan.scope { return "Restoring from recovery." }
+        guard plan.mode == .update, !hasDestructiveChanges else { return "Mirroring, deleting, or replacing items requires rsync." }
+        guard let host = plan.source.host ?? plan.destination.host else { return "Both folders are local." }
+        return host.accelerationBlocker
     }
 
+    /// Only additions have no rsync basis to reuse.
     func parallelCandidates(minimum: Int64) -> [FileChange] {
-        guard canAccelerate else { return [] }
+        guard accelerationBlocker == nil else { return [] }
         return changes.filter { $0.kind == .add && $0.transfersFile && $0.size >= minimum }
     }
 }
@@ -33,14 +39,22 @@ extension RecoveryStore.PreparedSync {
                      notice: @Sendable (String) async -> Void = { _ in },
                      progress: @escaping @Sendable (Int64, String) async -> Void = { _, _ in },
                      stream: (@Sendable ([String], Bool, Int64) async -> Void)? = nil) async throws -> ToolResult {
-        if accelerated, preview.canAccelerate, let host = preview.plan.source.host ?? preview.plan.destination.host {
-            let engine = await WhiskTransfer.available(whisk, host: host)
+        if !accelerated {
+            await notice("rsync • SSH acceleration is turned off in Settings → Sync.")
+        } else if let reason = preview.accelerationBlocker {
+            await notice("rsync • " + reason)
+        } else if !preview.changes.contains(where: { $0.kind == .add && $0.transfersFile }) {
+            await notice("rsync • No new regular files. Existing files use delta comparison.")
+        } else if let host = preview.plan.source.host ?? preview.plan.destination.host {
+            let engine = await WhiskTransfer.available(whisk, host: host, notice: notice)
             let trees = engine == nil ? [] : WhiskTree.candidates(preview.changes)
             let covered = Set(trees.lazy.flatMap { $0.members.map(\.name) })
             let candidates = preview.parallelCandidates(minimum: minimum).filter { !covered.contains($0.name) }
             let stage = ParallelStage(preview: preview, journal: stageJournal)
             let snapshot = ParallelStage(preview: preview, journal: snapshotJournal, isSnapshot: true)
-            if !trees.isEmpty || !candidates.isEmpty {
+            if trees.isEmpty && candidates.isEmpty {
+                await notice("rsync • New files are below the acceleration thresholds.")
+            } else {
                 _ = try await verifiedCommand()
                 try await stage.retireInterruptedCopy()
                 try await snapshot.retireInterruptedCopy()
@@ -65,7 +79,7 @@ extension RecoveryStore.PreparedSync {
                 }
                 for candidate in candidates {
                     try Task.checkCancellation()
-                    guard let entry = try await stage.prepare(candidate, usingWhisk: engine != nil) else { continue }
+                    guard let entry = try await stage.prepare(candidate, usingWhisk: engine != nil, notice: notice) else { continue }
                     let offset = completed
                     let channels = min(channelLimit, candidate.size >= 256 << 20 ? 4 : candidate.size >= 64 << 20 ? 2 : 1)
                     let start = ContinuousClock.now
@@ -113,6 +127,7 @@ extension RecoveryStore.PreparedSync {
                 for entry in entries { await notice("Add  \(entry.name.displayPath)") }
                 if batch != nil { await notice("Published \(covered.count) items with Whisk") }
                 if preview.changes.contains(where: { ($0.transfersFile || $0.isLink) && !stagedNames.contains($0.name) }) {
+                    await notice("rsync • Comparing existing files and transferring remaining items.")
                     await engineChanged(.rsync)
                 }
                 let staged = completed
@@ -182,9 +197,14 @@ struct ParallelStage: Sendable {
         if !recorded { try Data(id.uuidString.utf8).write(to: journal, options: .atomic) }
     }
 
-    func prepare(_ change: FileChange, usingWhisk: Bool) async throws -> Entry? {
-        let answer = try await command(source, Self.probe, [change.name, String(change.size)]).run().output()
-        if answer == "skip" { return nil }
+    func prepare(_ change: FileChange, usingWhisk: Bool,
+                 notice: @Sendable (String) async -> Void) async throws -> Entry? {
+        let fields = [change.name, String(change.size), usingWhisk ? "whisk" : "sftp"]
+        let answer = try await command(source, Self.probe, fields).run().output()
+        if answer.hasPrefix("skip:") {
+            await notice("rsync • \(change.displayPath) • \(answer.dropFirst(5))")
+            return nil
+        }
         let info = answer.components(separatedBy: ":")
         guard info.count == 6, let mode = Int(info[2]), (0...0o777).contains(mode),
               info.allSatisfy({ Int64($0) != nil }) else { throw UserError("Unexpected file attributes.") }
@@ -266,28 +286,32 @@ struct ParallelStage: Sendable {
     end
     """#
 
-    // Physical allocation catches sparse databases even if the samples happen
-    // to hit busy pages. Highly compressible additions still benefit from -z.
+    // Allocation and metadata checks apply to both engines. Compression is
+    // only a trade-off between parallel SFTP and rsync -z, never a Whisk veto.
     private static let probe = #"""
-    require "zlib"
-    name, size = fields
+    def skip(reason)
+      print "skip:" + reason
+      exit
+    end
+    name, size, engine = fields
     leaf = parents(name) {}
     File.open(leaf, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
       s = file.stat
       abort unless s.file? && s.size == Integer(size)
-      if s.blocks * 512 < s.size || s.mode & 07000 != 0
-        print "skip"
-        exit
-      end
-      length = [65536, s.size].min
-      [0, (s.size-length)/2, s.size-length].each do |pos|
-        file.seek(pos)
-        sample = file.read(length)
-        abort unless sample && sample.bytesize == length
-        if Zlib::Deflate.deflate(sample, 1).bytesize < length * 0.90
-          print "skip"
-          exit
+      skip("Sparse file.") if s.blocks * 512 < s.size
+      skip("Special permission bits.") if s.mode & 07000 != 0
+      skip("Multiple hard links.") if s.nlink != 1
+      if engine == "sftp"
+        require "zlib"
+        length = [65536, s.size].min
+        # Archive headers and padding alone do not represent the payload.
+        compressible = [0, (s.size-length)/2, s.size-length].all? do |pos|
+          file.seek(pos)
+          sample = file.read(length)
+          abort unless sample && sample.bytesize == length
+          Zlib::Deflate.deflate(sample, 1).bytesize < length * 0.90
         end
+        skip("All samples compress well with rsync.") if compressible
       end
       print [identity(s), s.mode & 0777, s.mtime.to_i, s.mtime.nsec, s.gid].join(":")
     end

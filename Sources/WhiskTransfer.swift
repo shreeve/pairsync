@@ -11,13 +11,35 @@ struct WhiskTransfer: Sendable {
     let control: String
     let peer: String
 
-    static func available(_ executable: String?, host: RemoteHost) async -> Self? {
-        guard let executable, let route = host.ssh.thunderbolt,
-              let socket = host.ssh.options.first(where: { $0.hasPrefix("ControlPath=") }),
-              socket.hasSuffix("/" + route.socket),
-              FileManager.default.isExecutableFile(atPath: executable),
-              let version = try? await Command(executable, ["--whisk-protocol"]).run().output(),
-              version == "WHISK-7\n" else { return nil }
+    static func available(_ executable: String?, host: RemoteHost,
+                          notice: @Sendable (String) async -> Void = { _ in }) async -> Self? {
+        guard let executable else {
+            await notice("Whisk is turned off in Settings → Sync.")
+            return nil
+        }
+        guard let route = host.ssh.thunderbolt else {
+            await notice("Whisk requires a verified Thunderbolt connection.")
+            return nil
+        }
+        guard let socket = host.ssh.options.first(where: { $0.hasPrefix("ControlPath=") }),
+              socket.hasSuffix("/" + route.socket) else {
+            await notice("Whisk requires the verified Thunderbolt SSH control socket.")
+            return nil
+        }
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            await notice("Whisk is missing or cannot run at \(executable.displayPath).")
+            return nil
+        }
+        do {
+            let version = try await Command(executable, ["--whisk-protocol"]).run().output()
+            guard version == "WHISK-7\n" else {
+                await notice("Incompatible Whisk version. PairSync requires protocol WHISK-7.")
+                return nil
+            }
+        } catch {
+            await notice("Whisk protocol check failed. " + error.localizedDescription)
+            return nil
+        }
         return Self(executable: executable, control: String(socket.dropFirst("ControlPath=".count)), peer: route.peer)
     }
 

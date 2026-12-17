@@ -25,7 +25,8 @@ struct SyncEndpoint: Equatable, Sendable {
         self.dir = dir
     }
 
-    var label: String { "\(host?.name ?? "This Mac"):\(dir)" }
+    var machine: String { host?.name ?? "This Mac" }
+    var label: String { "\(machine):\(dir)" }
     var rsyncPath: String { host?.rsyncTarget ?? dir.withSlash }
     var isLocal: Bool { host?.isThisMac ?? true }
 }

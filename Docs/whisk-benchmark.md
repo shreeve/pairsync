@@ -64,3 +64,22 @@ PAIRSYNC_TEST_PEER=other-mac.local \
 PAIRSYNC_TEST_WHISK=/Applications/Whisk.app/Contents/MacOS/whisk \
 PAIRSYNC_TREE_BENCH=1 swift test -c release --filter WhiskDirectoryTests.testNewTree
 ```
+
+## Single archive over Thunderbolt
+
+On December 17, 2026, the M5 Pro (rsync 3.5.2) initiated transfers with the M5 (rsync 3.5.1). Each trial used a fresh destination and the same synthetic 4 GiB file (4,294,967,296 bytes). The first and last 64 KiB compress easily, like an archive header and padding. The rest is random. Each route ran three times per direction, rotating the order. Every trial required a verified transfer and an Undo record. Each round trip also compared the returned file byte for byte.
+
+| Direction | Method | Copy | Verification and finish | Total | Copy GB/s |
+|---|---|---:|---:|---:|---:|
+| M5 → M5 Pro | Reviewed rsync | 8.493 s | 1.026 s | 9.775 s | 0.506 |
+| M5 → M5 Pro | Reviewed Whisk | 1.629 s | 1.003 s | 2.912 s | 2.637 |
+| M5 → M5 Pro | Copy with Whisk | 1.123 s | 1.112 s | 2.235 s | 3.824 |
+| M5 Pro → M5 | Reviewed rsync | 8.738 s | 1.032 s | 10.239 s | 0.492 |
+| M5 Pro → M5 | Reviewed Whisk | 2.965 s | 1.180 s | 4.465 s | 1.449 |
+| M5 Pro → M5 | Copy with Whisk | 2.023 s | 1.258 s | 3.281 s | 2.123 |
+
+Each column is an independent median. Rates use decimal GB. The reviewed methods time the same workflow with acceleration disabled or enabled. Their copy interval includes rechecking, transferring, and publishing. Total time also includes preview, preparation, and final verification. Direct Copy starts at the destination check and ends its copy interval when Whisk confirms private staging. Its remaining time includes checksum verification, publication, and Undo preparation. The SSH session was connected before timing began.
+
+[Raw trials](whisk-archive.csv) include a separate control that repeats a single random 1 MiB block. Its rsync rates differ substantially, so the table uses only the fresh random payload. In the CSV, pull means M5 → M5 Pro, push means M5 Pro → M5, and copy means the direct Copy workflow.
+
+To reproduce the random trials, run on the initiating Mac with the same peer and Whisk variables above, substituting `PAIRSYNC_ARCHIVE_BENCH=1 swift test -c release --filter WhiskPeerTests.testArchiveOverThunderbolt` for the tree benchmark.

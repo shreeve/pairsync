@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.2 · December 17, 2026
+
+### Faster archive transfers and easier SSH connections
+
+- Enter a short SSH name such as `studio` or `alex@studio`. If SSH can’t resolve that name, PairSync tries `.local` once. Login failures, host key warnings, and timeouts stop the attempt.
+- Each pane shows its machine and folder as you switch direction. Check **From** and **To** before confirming a transfer.
+- With Whisk enabled on a verified Thunderbolt connection, eligible large new files can use Whisk even when an archive’s header or padding compresses well. Existing files still use rsync for delta transfers.
+- **Show Log** explains transfer decisions, including why PairSync fell back to rsync.
+
 ## 0.12.1 · December 17, 2026
 
 ### Clearer transfer progress

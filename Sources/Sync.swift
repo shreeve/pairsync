@@ -455,6 +455,7 @@ final class Workspace {
                     }
                     self.progressDisplay?.update { $0.stage(bytes: sample.bytes, name: sample.detail ?? "New items") }
                 case .applying(let staged, let total):
+                    self.log.append("rsync • Applying changes to existing or unsupported items.")
                     self.activity = .transferring
                     self.transferEngine = .rsync
                     self.progressDisplay = ProgressDisplay(total: total, staged: staged)

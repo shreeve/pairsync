@@ -86,6 +86,23 @@ struct RemoteHost: Equatable, Sendable {
     }
 
     mutating func connect(preferThunderbolt: Bool = true) async throws -> String {
+        do {
+            return try await connectOnce(preferThunderbolt: preferThunderbolt)
+        } catch let first as SSHConnectionIssue {
+            guard let retry = first.localRetryName, var local = RemoteHost(retry, ssh: ssh) else { throw first }
+            try Task.checkCancellation()
+            do {
+                let home = try await local.connectOnce(preferThunderbolt: preferThunderbolt)
+                self = local
+                return home
+            } catch let second as SSHConnectionIssue {
+                throw SSHConnectionIssue(reason: second.reason, host: second.host,
+                                         detail: first.detail + "\n" + second.detail)
+            }
+        }
+    }
+
+    private mutating func connectOnce(preferThunderbolt: Bool) async throws -> String {
         ssh.thunderbolt = nil
         let script = #"""
         printf 'PairSync\0%s\0%s\0' "$PWD" "$(\#(Self.sessionProbe))"

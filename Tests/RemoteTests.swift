@@ -128,9 +128,15 @@ final class RemoteTests: XCTestCase {
         let mirrorReview = try await store.preview(mirror)
         XCTAssertTrue(mirrorReview.parallelCandidates(minimum: 1).isEmpty)
         let prepared = try await store.prepare(plan.preview())
+        let compression = expectation(description: "Compression decision is logged")
+        let sparse = expectation(description: "Sparse decision is logged")
         _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
             XCTAssertEqual(count, 0)
+        }, notice: { line in
+            if line.contains("new • All samples compress") { compression.fulfill() }
+            if line.contains("sparse • Sparse file") { sparse.fulfill() }
         }).output()
+        await fulfillment(of: [compression, sparse], timeout: 1)
         try await prepared.finish()
         let (manual, other) = try await parallelFixture()
         let ordinary = try await other.prepare(manual.preview())
@@ -140,6 +146,22 @@ final class RemoteTests: XCTestCase {
         try await ordinary.finish()
     }
 
+
+    func testParallelArchiveUsesSFTPWithoutWhisk() async throws {
+        let (plan, store) = try await parallelFixture()
+        let path = plan.source.dir + "/new"
+        var data = try Data(contentsOf: URL(fileURLWithPath: path))
+        data.resetBytes(in: 0..<65536)
+        data.resetBytes(in: (data.count - 65536)..<data.count)
+        try data.write(to: URL(fileURLWithPath: path))
+        let size = Int64(data.count)
+        let prepared = try await store.prepare(plan.preview())
+        _ = try await prepared.runTransfer(accelerated: true, minimum: 1, willApply: { _, count in
+            XCTAssertEqual(count, size)
+        }, engineChanged: { engine in XCTAssertEqual(engine, .sftp) }).output()
+        try await prepared.finish()
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: plan.destination.dir + "/new")), data)
+    }
 
     func testParallelFallbackWithUnavailableSFTP() async throws {
         let (plan, store) = try await parallelFixture()

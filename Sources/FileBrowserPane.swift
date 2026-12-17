@@ -39,7 +39,7 @@ struct FileBrowserPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Ink.canvas)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(side.rawValue) pane, \(isSource ? "source" : "destination")")
+        .accessibilityLabel("\(side.rawValue) pane, \(endpoint.machine.displayPath), \(isSource ? "source" : "destination")")
         .accessibilityIdentifier(side.identifier("pane"))
         .onChange(of: pane.editingConnection) {
             if !pane.editingConnection { focus.wrappedValue = .files(side) }
@@ -54,9 +54,12 @@ struct FileBrowserPane: View {
             HStack(spacing: 12) {
                 FileIcon(size: size.points(32, 38, 44)).frame(width: size.points(30, 34, 40))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isSource ? "Source" : "Destination")
+                    Text(endpoint.machine.displayPath)
                         .font(.system(size: size.points(11, 11, 12), weight: .semibold))
-                        .foregroundStyle(isSource ? Ink.link : Ink.secondary)
+                        .foregroundStyle(endpoint.host == nil ? Ink.secondary : Ink.link)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(endpoint.machine.displayPath)
+                        .accessibilityIdentifier(side.identifier("machine"))
                     Menu {
                         ForEach(pane.breadcrumbs.reversed(), id: \.path) { crumb in
                             Button(crumb.path.displayPath) { pane.open(crumb.path) }
@@ -195,7 +198,6 @@ struct FileBrowserPane: View {
         Button { pane.open("/") } label: {
             HStack(spacing: 8) {
                 Image(systemName: endpoint.host == nil ? "desktopcomputer" : "terminal")
-                Text(endpoint.host?.name.displayPath ?? "This Mac")
                 if let route = endpoint.host?.ssh.thunderbolt {
                     Label("Thunderbolt", systemImage: "bolt.fill")
                         .font(.system(size: size.points(10, 11, 12), weight: .medium))
@@ -211,7 +213,8 @@ struct FileBrowserPane: View {
             }
         }
         .controlFocus()
-        .accessibilityHint("Open the root folder")
+        .accessibilityLabel("Open the root folder on \(endpoint.machine.displayPath)")
+        .help("Open the root folder on \(endpoint.machine.displayPath)")
     }
 
     private func breadcrumb(_ crumb: (name: String, path: String)) -> some View {
