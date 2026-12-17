@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0 · December 17, 2026
+
+### Copy what’s missing. Sync what exists.
+
+- Select items that are missing from the destination to copy them directly. If a name already exists, Sync opens a preview. Hold Option for Quick Sync to skip ordinary review. Deletions and type replacements still require review.
+- On a verified Thunderbolt connection, Whisk can stream new files and folders together while rsync compares existing items. PairSync verifies the copy and keeps Undo available after a successful sync.
+- Follow the active transfer engine, file count, current path, and speed as the copy runs. The Thunderbolt badge identifies the verified connection.
+
+### Enable Whisk
+
+Install [Whisk 0.2.0](https://github.com/shreeve/whisk/releases/tag/v0.2.0) in Applications. In **Settings → Sync**, enable **Accelerate additions over SSH** and **Use Whisk on Thunderbolt**. Whisk uses your existing SSH login and can install its helper on the other Mac.
+
 ## 0.10.1 · December 16, 2026
 
 ### Automatic Thunderbolt connections
