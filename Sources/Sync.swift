@@ -59,28 +59,6 @@ enum Activity: String {
     var canCancel: Bool { [.previewing, .planning, .saving, .transferring, .restoring, .finishing].contains(self) }
 }
 
-/// Transfer's decimal scaling for inline byte counters. Round before
-/// changing prefixes, and retain one more digit for live speeds.
-enum Units {
-    static let prefixes = ["", "k", "M", "G", "T", "P", "E"]
-
-    static func scale(_ value: Double, unit: String = "B") -> String {
-        guard value >= 0, value.isFinite else { return "—" }
-        var slot = 0
-        var divisor = 1.0
-        while value / divisor >= 999.5 && slot + 1 < prefixes.count {
-            slot += 1
-            divisor *= 1000
-        }
-        let shown = value / divisor
-        guard shown < 999.5 else { return "—" }
-        let tenths = Int((value / (divisor / 10)).rounded())
-        let digits = slot > 0 && tenths < (unit == "B/s" ? 1000 : 100)
-            ? "\(tenths / 10).\(tenths % 10)" : String(Int(shown.rounded()))
-        return digits + prefixes[slot] + unit
-    }
-}
-
 struct TransferProgress: Equatable {
     let total: Int64
     private(set) var completed: Int64?
@@ -107,10 +85,10 @@ struct TransferProgress: Equatable {
     }
 
     var label: String {
-        if total == 0, let completed { return Units.scale(Double(completed)) }
-        let size = Units.scale(Double(total))
+        if total == 0, let completed { return completed.formattedFileSize }
+        let size = total.formattedFileSize
         guard let completed, let fraction else { return "\(size) total" }
-        var result = "\(Units.scale(Double(completed))) of \(size)  ·  \(Int(fraction * 100))%"
+        var result = "\(completed.formattedFileSize) of \(size)  ·  \(Int(fraction * 100))%"
         if let rsyncRate { result += "  ·  " + Units.scale(rsyncRate, unit: "B/s") }
         if let rsyncTime { result += "  ·  " + rsyncTime }
         return result
@@ -188,6 +166,7 @@ struct TransferResult {
     let undo: Bool
     let destination: SyncEndpoint
     let detail: String
+    let bytes: Int64?
     let elapsed: TimeInterval
     let leftRevision: UUID
     let rightRevision: UUID
@@ -501,7 +480,7 @@ final class Workspace {
         destination.refresh()
         refreshed = true
         result = TransferResult(verified: true, undo: false, destination: plan.destination,
-                                detail: detail, elapsed: Date().timeIntervalSince(started),
+                                detail: detail, bytes: receipt.bytes, elapsed: Date().timeIntervalSince(started),
                                 leftRevision: left.revision, rightRevision: right.revision)
         return true
     }
@@ -568,7 +547,8 @@ final class Workspace {
                     : "Some changes may remain. Check the log and recovery files before trying again."
                 statusNeedsAttention = !verified
                 self.result = TransferResult(verified: verified, undo: undo != nil, destination: target,
-                                             detail: detail, elapsed: Date().timeIntervalSince(started),
+                                             detail: detail, bytes: verified ? preview.transferBytes : nil,
+                                             elapsed: Date().timeIntervalSince(started),
                                              leftRevision: left.revision, rightRevision: right.revision)
             }
         }

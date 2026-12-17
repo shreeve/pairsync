@@ -224,6 +224,9 @@ struct CopyPromptView: View {
                                 .help(item.name.displayPath)
                             Spacer()
                             Text(item.isDirectory ? "Folder" : item.size.formattedFileSize)
+                                .monospacedDigit()
+                                .help(item.isDirectory ? "Folder" : item.size.exactFileSize)
+                                .accessibilityLabel(item.isDirectory ? "Folder" : item.size.exactFileSize)
                                 .foregroundStyle(Ink.secondary)
                         }
                         .frame(height: 32)

@@ -52,6 +52,7 @@ struct FilePreviewSheet: View {
                         Text("\(request.item.name.displayPath)  ·  \(info)")
                             .foregroundStyle(Ink.secondary)
                             .lineLimit(2).truncationMode(.middle)
+                            .help(request.item.size.exactFileSize)
                             .accessibilityIdentifier("quicklook.name")
                     }
                 }
@@ -86,6 +87,7 @@ struct FilePreviewSheet: View {
                         .help(request.item.path.displayPath)
                         .accessibilityIdentifier("quicklook.name")
                     Text(info).foregroundStyle(Ink.secondary).lineLimit(1).truncationMode(.middle)
+                        .help(request.item.size.exactFileSize)
                 }
                 Spacer()
                 Button(file != nil || failure != nil ? "Done" : "Cancel", action: close)

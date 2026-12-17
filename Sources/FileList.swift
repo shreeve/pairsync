@@ -306,6 +306,8 @@ private struct FileRow: View {
                 .help(item.name.displayPath)
             Spacer(minLength: 0)
             Text(item.formattedSize)
+                .monospacedDigit()
+                .help(item.isDirectory ? "Folder" : item.size.exactFileSize)
                 .frame(width: compact ? 66 : 82, alignment: .trailing)
             Text(compact ? item.shortDate : item.formattedDate)
                 .frame(width: compact ? 85 : 166, alignment: .trailing)
@@ -334,7 +336,7 @@ private struct FileRow: View {
     func details(selected: Bool) -> String {
         var parts = [selected ? "Selected" : "Not selected"]
         if isHidden { parts.append("Hidden") }
-        if !isDirectory { parts.append(formattedSize) }
+        if !isDirectory { parts.append(size.exactFileSize) }
         if modified != nil { parts.append("Modified \(formattedDate)") }
         return parts.joined(separator: ", ")
     }

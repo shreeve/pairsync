@@ -57,7 +57,14 @@ final class ListingTests: XCTestCase {
         XCTAssertEqual("a\nb\tc\rd".displayPath, #"a\nb\tc\rd"#)
         XCTAssertEqual("report\u{202e}txt".displayPath, #"report\u{202e}txt"#)
         XCTAssertNotEqual("a\nb".displayPath, "a\\nb".displayPath)
-        XCTAssertEqual(Int64(0).formattedFileSize, "0 bytes")
+    }
+
+    func testCompactSizesPreserveExactByteCounts() {
+        XCTAssertEqual(Int64(0).formattedFileSize, "0B")
+        XCTAssertEqual(Int64(0).exactFileSize, "0 bytes")
+        XCTAssertEqual(Int64(1).exactFileSize, "1 byte")
+        XCTAssertEqual(Int64(931_123_456).formattedFileSize, "931MB")
+        XCTAssertEqual(Int64(931_123_456).exactFileSize, 931_123_456.formatted() + " bytes")
     }
 
     func testAmbiguousAndInvalidEntriesFailClosed() {

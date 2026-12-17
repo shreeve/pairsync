@@ -4,6 +4,7 @@
 
 ### Clearer transfer progress
 
+- File lists, Copy confirmations, Quick Look, sync previews, and receipts use the same compact sizes. Hover over a size for the exact byte count.
 - Follow the live tally and transfer speed in compact units such as **931MB**, **2.6GB**, and **13.2GB/s**.
 - Fixed a progress display issue with rsync clients that append a B to the byte count. PairSync shows the amount copied, percentage, speed, and time in the progress bar and keeps the filename separate.
 

@@ -26,10 +26,31 @@ extension String {
     }
 }
 
-extension Int64 {
-    var formattedFileSize: String {
-        self == 0 ? "0 bytes" : ByteCountFormatter.string(fromByteCount: self, countStyle: .file)
+/// Compact decimal sizes and rates throughout PairSync. Round before
+/// changing prefixes, and retain one more digit for live speeds.
+enum Units {
+    static let prefixes = ["", "k", "M", "G", "T", "P", "E"]
+
+    static func scale(_ value: Double, unit: String = "B") -> String {
+        guard value >= 0, value.isFinite else { return "—" }
+        var slot = 0
+        var divisor = 1.0
+        while value / divisor >= 999.5 && slot + 1 < prefixes.count {
+            slot += 1
+            divisor *= 1000
+        }
+        let shown = value / divisor
+        guard shown < 999.5 else { return "—" }
+        let tenths = Int((value / (divisor / 10)).rounded())
+        let digits = slot > 0 && tenths < (unit == "B/s" ? 1000 : 100)
+            ? "\(tenths / 10).\(tenths % 10)" : String(Int(shown.rounded()))
+        return digits + prefixes[slot] + unit
     }
+}
+
+extension Int64 {
+    var formattedFileSize: String { Units.scale(Double(self)) }
+    var exactFileSize: String { self == 1 ? "1 byte" : "\(formatted()) bytes" }
 }
 
 // MARK: - FileItem

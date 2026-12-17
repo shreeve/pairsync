@@ -473,7 +473,8 @@ struct Fixture {
         }
 
         let totalBytes = files.values.reduce(Int64(0)) { $0 + Int64($1.utf8.count) }
-        let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        // The small fixture is measured in bytes and the large one in whole kB.
+        let size = large ? "\(Int((Double(totalBytes) / 1000).rounded()))kB" : "\(totalBytes)B"
         func review() throws {
             try ui.key(kVK_ANSI_F, commandShift)
             if !large {
@@ -485,7 +486,8 @@ struct Fixture {
             try wait("focus on review.filter", seconds: 30) { ui.focus == "review.filter" }
             let title = try ui.element("review.title", containing: "Left to right")
             try require(title.text.contains("Sync preview"), "Missing Sync heading")
-            _ = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
+            let tally = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
+            try require(tally.help.contains("\(totalBytes.formatted()) bytes"), "Missing exact preview size")
             try require(try ui.element("review.from").help == from && ui.element("review.to").help == to,
                         "Refusing to confirm unexpected endpoints")
             if !large {
@@ -539,7 +541,8 @@ struct Fixture {
             }
             _ = try ui.element("review.matches", containing: "1 shown")
             _ = try ui.element("review.scopeNotice", containing: "changes will apply")
-            _ = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
+            let tally = try ui.element("review.size", containing: "\(size) in \(files.count.formatted()) files")
+            try require(tally.help.contains("\(totalBytes.formatted()) bytes"), "Missing exact preview size")
         }
         try ui.key(kVK_Escape, focus: "sync.preview")
         try check(source, files)

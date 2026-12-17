@@ -54,6 +54,7 @@ struct TransferBar: View {
                             Text(progress.label)
                                 .monospacedDigit()
                                 .layoutPriority(1)
+                                .help(progress.completed?.exactFileSize ?? progress.total.exactFileSize)
                                 .accessibilityIdentifier("transfer.bytes")
                         }
                         if !detail.isEmpty {
@@ -113,7 +114,7 @@ struct TransferResultBar: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Ink.secondary)
                     .lineLimit(workspace.browserSize == .small ? 1 : 2).truncationMode(.middle)
-                    .help(result.destination.label.displayPath)
+                    .help([result.destination.label.displayPath, result.bytes?.exactFileSize].compactMap { $0 }.joined(separator: " · "))
                     .accessibilityIdentifier("result.detail")
             }
             Spacer(minLength: 8)

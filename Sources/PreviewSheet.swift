@@ -107,7 +107,7 @@ struct PreviewSheet: View {
                 HStack(spacing: 6) {
                     Text(preview.transferSummary)
                         .accessibilityIdentifier("review.size")
-                        .help("\(preview.transferBytes.formatted()) bytes of file contents. Sparse files may use less disk space. Compression and reuse of existing data can reduce network traffic. Excludes recovery copies.")
+                        .help("\(preview.transferBytes.exactFileSize) of file contents. Sparse files may use less disk space. Compression and reuse of existing data can reduce network traffic. Excludes recovery copies.")
                     Text("·  \(changeCount)")
                 }
                 .font(.system(size: 13)).foregroundStyle(Ink.secondary)
@@ -411,6 +411,8 @@ private struct ChangeRow: View {
                 .help(change.displayPath).textSelection(.enabled)
             Spacer(minLength: 5)
             Text(change.isLink ? "Link" : change.transfersFile ? change.size.formattedFileSize : "—")
+                .monospacedDigit()
+                .help(change.transfersFile ? change.size.exactFileSize : change.displayPath)
                 .foregroundStyle(Ink.secondary)
         }
         .font(.system(size: 13))
@@ -420,7 +422,7 @@ private struct ChangeRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label) \(change.displayPath)")
         .accessibilityValue(change.isLink ? "Link" : change.isDirectory ? "Folder" :
-                            change.kind == .delete ? "File" : change.size.formattedFileSize)
+                            change.transfersFile ? change.size.exactFileSize : "File")
         .accessibilityAddTraits(.isStaticText)
     }
 }

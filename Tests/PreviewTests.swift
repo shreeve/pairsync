@@ -59,7 +59,7 @@ final class PreviewTests: XCTestCase {
         let preview = try await plan.preview()
         XCTAssertEqual(preview.transferBytes, 21)
         XCTAssertEqual(preview.transferFiles, 4)
-        XCTAssertEqual(preview.transferSummary, "21 bytes in 4 files")
+        XCTAssertEqual(preview.transferSummary, "21B in 4 files")
         XCTAssertTrue(preview.changes.contains { $0.path == "metadata" && $0.kind == .metadata })
         XCTAssertTrue(preview.changes.contains { $0.path == "replacement" && $0.kind == .replace })
         let verified = try await preview.verifiedCommand()
