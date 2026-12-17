@@ -103,7 +103,8 @@ extension RecoveryStore.PreparedSync {
                     command = try await verifiedCommand(excluding: stagedNames)
                     try await willApply(command, completed)
                     try Task.checkCancellation()
-                    try await stage.publish(entries, batch: batch, beforeLaunch: beginTransfer)
+                    let directories = preview.changes.filter { $0.isDirectory && $0.kind == .add }.map(\.name)
+                    try await stage.publish(entries, directories: directories, batch: batch, beforeLaunch: beginTransfer)
                 } catch {
                     try await stage.discard()
                     throw error
@@ -130,7 +131,8 @@ extension RecoveryStore.PreparedSync {
 /// All writes before approval is rechecked go into an unpredictable, private
 /// directory. Never derive a cleanup path from a server reply or a filename.
 struct ParallelStage: Sendable {
-    let preview: SyncPreview
+    let plan: SyncPlan
+    let folders: FolderPair
     let journal: URL
     var id = UUID()
     var isSnapshot = false
@@ -143,11 +145,11 @@ struct ParallelStage: Sendable {
         guard let previous = UUID(uuidString: String(decoding: data, as: UTF8.self)) else {
             throw UserError("The temporary transfer record is damaged. Check the recovery folder.")
         }
-        try await ParallelStage(preview: preview, journal: journal, id: previous, isSnapshot: isSnapshot).discard()
+        try await ParallelStage(plan: plan, folders: folders, journal: journal, id: previous, isSnapshot: isSnapshot).discard()
     }
 
-    var source: SyncEndpoint { preview.plan.source }
-    var target: SyncEndpoint { preview.plan.destination }
+    var source: SyncEndpoint { plan.source }
+    var target: SyncEndpoint { plan.destination }
 
     struct Entry: Sendable {
         let name: String
@@ -163,7 +165,7 @@ struct ParallelStage: Sendable {
     func command(_ endpoint: SyncEndpoint, _ program: String, _ fields: [String],
                  cleanup: Bool = false, beforeLaunch: (@Sendable () throws -> Void)? = nil) throws -> Command {
         let dir = cleanup ? "/private/tmp" : endpoint.dir
-        let id = try preview.folders.id(for: endpoint, source: endpoint == source)
+        let id = try folders.id(for: endpoint, source: endpoint == source)
         let body = Self.common + "\n" + (cleanup ? "" : "abort unless identity(File.stat('.')) == expected\n") + program
         let input = ([id, root] + fields).nulDelimited
         let ruby = "exec \(RemoteHost.ruby) \(shellQuote(body))"
@@ -195,7 +197,7 @@ struct ParallelStage: Sendable {
         let file = SFTP.File(local: upload ? original : path, remote: upload ? path : original,
                              upload: upload, size: change.size,
                              localID: upload ? info.prefix(2).joined(separator: ":") : made,
-                             sparse: preview.plan.sparseFiles)
+                             sparse: plan.sparseFiles)
         return Entry(name: change.name, file: file, token: token,
                      record: [change.name, token, made, String(change.size)] + info.dropFirst(2),
                      sourceID: info.prefix(2).joined(separator: ":"), usingWhisk: usingWhisk)
@@ -214,12 +216,11 @@ struct ParallelStage: Sendable {
                      sourceID: entry.sourceID, usingWhisk: entry.usingWhisk)
     }
 
-    func publish(_ entries: [Entry], batch: StagedBatch?, beforeLaunch: @escaping @Sendable () throws -> Void) async throws {
-        let directories = preview.changes.filter { $0.isDirectory && $0.kind == .add }.map(\.name)
+    func publish(_ entries: [Entry], directories: [String], batch: StagedBatch?, beforeLaunch: @escaping @Sendable () throws -> Void) async throws {
         var input = [String(directories.count)] + directories + entries.flatMap(\.record)
         var program = Self.publish
         if let batch {
-            input = [batch.token, batch.seal, String(batch.names.count)] + batch.names + input
+            input = [batch.token, batch.seal, batch.named ? "named" : "numbered", String(batch.names.count)] + batch.names + input
             program = Self.treeChecks + "\n" + Self.publishTrees + "\n" + program
         }
         _ = try await command(target, program, input, beforeLaunch: beforeLaunch).run().output()
@@ -393,4 +394,11 @@ struct ParallelStage: Sendable {
     end
     Dir.rmdir(root)
     """#
+}
+
+
+extension ParallelStage {
+    init(preview: SyncPreview, journal: URL, isSnapshot: Bool = false) {
+        self.init(plan: preview.plan, folders: preview.folders, journal: journal, isSnapshot: isSnapshot)
+    }
 }

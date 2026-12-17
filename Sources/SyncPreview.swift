@@ -102,7 +102,7 @@ struct SyncPreview: Equatable, Sendable {
     }
 }
 
-private extension SyncEndpoint {
+extension SyncEndpoint {
     func existingPaths(_ names: [String]) async throws -> Set<String> {
         if let host { return try await host.paths(names, in: dir, matching: .existing) }
         return try Set(names.filter { name in

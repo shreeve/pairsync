@@ -20,6 +20,48 @@ final class WorkspaceTests: XCTestCase {
         return ws
     }
 
+    func testSelectionButtonUsesCopyForNewOrOptionAndSyncForMatches() {
+        for mode in SyncMode.allCases {
+            XCTAssertEqual(SyncIntent.copy.actionTitle(count: 3, mode: mode, option: false), "Copy 3 items")
+            XCTAssertEqual(SyncIntent.copy.actionTitle(count: 3, mode: mode, option: true), "Copy 3 items")
+            XCTAssertEqual(SyncIntent.preview.actionTitle(count: 3, mode: mode, option: false), "Sync 3 items")
+            XCTAssertEqual(SyncIntent.preview.actionTitle(count: 3, mode: mode, option: true), "Copy 3 items")
+            XCTAssertEqual(SyncIntent.copy.actionTitle(count: 1, mode: mode, option: false), "Copy 1 item")
+        }
+    }
+
+    func testCopyLabelChecksBothPanesAndNeverOverwritesALateArrival() async throws {
+        let ws = try await workspace()
+        XCTAssertEqual(ws.selectionIntent, .preview)
+        ws.left.selectAll()
+        XCTAssertEqual(ws.selectionIntent, .copy)
+        try write(ws.right.path + "/café", "late arrival")
+        ws.copySelection()
+        try await waitFor { !ws.isWorking }
+        XCTAssertNotNil(ws.review)
+        XCTAssertEqual(try String(contentsOfFile: ws.right.path + "/café", encoding: .utf8), "late arrival")
+        ws.dismissReview()
+        ws.right.refresh()
+        try await waitFor { ws.canPreview }
+        XCTAssertEqual(ws.selectionIntent, .preview)
+        ws.chooseDirection(.rightToLeft)
+        ws.right.selectAll()
+        XCTAssertEqual(ws.selectionIntent, .preview)
+    }
+
+    func testCopySelectionWithNoMatchesAndIndeterminateProgress() async throws {
+        let ws = try await workspace()
+        ws.left.selectAll()
+        ws.copySelection()
+        try await waitFor { !ws.isWorking && ws.right.isReady }
+        XCTAssertEqual(ws.transferResult?.verified, true)
+        XCTAssertNil(ws.review)
+        var progress = TransferProgress(total: 0)
+        progress.stage(bytes: 1234, name: "New items")
+        XCTAssertEqual(progress.completed, 1234)
+        XCTAssertNil(progress.fraction)
+    }
+
     func testLogVisibilityRemembersBothChoices() async throws {
         let domain = "PairSyncLog.\(UUID())"
         let preferences = try XCTUnwrap(UserDefaults(suiteName: domain))

@@ -24,6 +24,13 @@ struct RecoveryPaths: Codable, Equatable, Sendable {
         rootChanged = changes.contains { $0.name == "." }
     }
 
+    init(additions: Set<String>, alongside other: RecoveryPaths?) {
+        all = additions.union(other?.all ?? []).sorted()
+        added = additions.union(other?.added ?? [])
+        removed = other?.removed ?? []
+        rootChanged = other?.rootChanged ?? false
+    }
+
     var roots: [String] { all.filter(\.isItemName) }
     var before: [String] { all.filter { !added.contains($0) } }
     var incoming: [String] { all.filter { !removed.contains($0) } }
@@ -142,10 +149,21 @@ struct RecoveryStore: Sendable {
         guard !preview.changes.isEmpty, preview.plan.isUndo == (original != nil) else {
             throw UserError("There are no reviewed changes to save.")
         }
+        let lock = try lockForTransfer(preview.plan)
+        if let original {
+            guard preview.plan.source == archive(original),
+                  preview.plan.scope == .recovery(original.paths.all) else { throw Self.invalid }
+            try await verifyUndo(original, at: preview.plan.destination)
+        }
+        let point = try await capture(preview.plan, folders: preview.folders, paths: preview.paths, preview: preview)
+        return PreparedSync(store: self, lock: lock, preview: preview, saved: point, undo: original)
+    }
+
+    func lockForTransfer(_ plan: SyncPlan) throws -> FileHandle {
         try Task.checkCancellation()
-        try checkPlacement(preview.plan)
+        try checkPlacement(plan)
         let folder = try openFolder()
-        try checkPlacement(preview.plan)
+        try checkPlacement(plan)
         // Hold an advisory lock across capture, transfer and publication.
         // Closing the descriptor also releases the lock after a crash.
         let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -154,20 +172,13 @@ struct RecoveryStore: Sendable {
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             throw UserError("Another PairSync transfer is using the recovery folder. Try again when it finishes.")
         }
-        if let original {
-            guard preview.plan.source == archive(original),
-                  preview.plan.scope == .recovery(original.paths.all) else { throw Self.invalid }
-            try await verifyUndo(original, at: preview.plan.destination)
-        }
-        let point = try await capture(preview)
-        return PreparedSync(store: self, lock: lock, preview: preview, saved: point, undo: original)
+        return lock
     }
 
-    private func capture(_ preview: SyncPreview) async throws -> RecoveryPoint {
-        let target = preview.plan.destination
-        let paths = preview.paths
+    func capture(_ plan: SyncPlan, folders: FolderPair, paths: RecoveryPaths, preview: SyncPreview? = nil) async throws -> RecoveryPoint {
+        let target = plan.destination
         try paths.validate()
-        let expected = try preview.folders.id(for: target, source: false)
+        let expected = try folders.id(for: target, source: false)
         let id = UUID(), created = Date()
         let name = RecoveryPoint.folder(created: created, id: id)
         let folder = root.appending(path: name)
@@ -179,10 +190,10 @@ struct RecoveryStore: Sendable {
             try FileManager.default.createDirectory(at: before, withIntermediateDirectories: false)
             let saved = SyncEndpoint(dir: before.path)
             let copy = try SyncPlan(from: target, to: saved, mode: .update, scope: .recovery(paths.before),
-                                    checksum: true, sparseFiles: preview.plan.sparseFiles)
+                                    checksum: true, sparseFiles: plan.sparseFiles)
             let folders = try await copy.validateFolders()
             guard try folders.id(for: target, source: true) == expected else { throw Self.changed }
-            try seedArchive(preview, in: saved, matching: folders)
+            if let preview { try seedArchive(preview, in: saved, matching: folders) }
             _ = try await copy.command(dryRun: false, folders: folders).run().output()
             let verification = try await copy.preview()
             guard verification.folders == folders, verification.changes.isEmpty else {
@@ -235,12 +246,18 @@ struct RecoveryStore: Sendable {
 
     /// Invalidate the old pointer immediately before rsync can write. Keep
     /// older archives intact, even for a partial or interrupted transfer.
-    private func begin(undoing original: RecoveryPoint?) throws {
+    func begin(undoing original: RecoveryPoint?) throws {
         try Task.checkCancellation()
         if let original { try requireLatest(original) }
         if unlink(latest.path) != 0 && errno != ENOENT {
             throw UserError("Couldn’t update the recovery record. No sync started.")
         }
+    }
+
+    func journal(for endpoint: SyncEndpoint) -> URL {
+        let peer = endpoint.host?.name ?? ""
+        let hash = SHA256.hash(data: Data(peer.utf8)).map { String(format: "%02x", $0) }.joined()
+        return root.appending(path: ".stage-" + hash)
     }
 
     struct PreparedSync: Sendable {
@@ -252,14 +269,8 @@ struct RecoveryStore: Sendable {
 
         // Only a process holding the recovery lock may retire a previous
         // staging directory. Keep separate journals for disconnected peers.
-        var stageJournal: URL { journal(for: preview.plan.destination) }
-        var snapshotJournal: URL { journal(for: preview.plan.source) }
-
-        private func journal(for endpoint: SyncEndpoint) -> URL {
-            let peer = endpoint.host?.name ?? ""
-            let hash = SHA256.hash(data: Data(peer.utf8)).map { String(format: "%02x", $0) }.joined()
-            return store.root.appending(path: ".stage-" + hash)
-        }
+        var stageJournal: URL { store.journal(for: preview.plan.destination) }
+        var snapshotJournal: URL { store.journal(for: preview.plan.source) }
 
         func beginTransfer() throws {
             try preview.folders.checkLocalFolders(of: preview.plan)
@@ -298,7 +309,7 @@ struct RecoveryStore: Sendable {
         }
     }
 
-    private func complete(_ point: RecoveryPoint, stamp: Data) async throws {
+    func complete(_ point: RecoveryPoint, stamp: Data) async throws {
         try await verifyArchive(point)
         try Task.checkCancellation()
         var completed = point
@@ -324,7 +335,7 @@ struct RecoveryStore: Sendable {
         guard try lastSync() == point else { throw Self.invalid }
     }
 
-    private func verifyArchive(_ point: RecoveryPoint) async throws {
+    func verifyArchive(_ point: RecoveryPoint) async throws {
         try checkPrivate(root)
         try checkPrivate(directory(point))
         let saved = archive(point)
@@ -363,7 +374,7 @@ struct RecoveryStore: Sendable {
 
     /// Hash stat records instead of retaining a second copy of a large manifest.
     /// Verification of the backup's contents is a separate rsync checksum pass.
-    private func fingerprint(_ names: [String], at endpoint: SyncEndpoint) async throws -> Data {
+    func fingerprint(_ names: [String], at endpoint: SyncEndpoint) async throws -> Data {
         let versions = try await FileVersions(names, at: endpoint, includeFolderAccess: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys

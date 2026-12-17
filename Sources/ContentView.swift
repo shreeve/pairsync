@@ -40,6 +40,7 @@ struct ContentView: View {
                 SyncControls(focus: $focus) { intent in
                     switch intent {
                     case .preview: workspace.preview(workspace.mode)
+                    case .copy: workspace.copySelection()
                     case .syncNow: workspace.syncNow()
                     }
                     if workspace.folderPrompt != nil || workspace.isWorking { returnFocus = .action }

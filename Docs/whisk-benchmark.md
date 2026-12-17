@@ -2,7 +2,18 @@
 
 December 16, 2026. The controlling Mac used an Apple M5 and rsync 3.5.1. The peer used an Apple M5 Pro and rsync 3.5.2. PairSync copied one selected folder into a fresh destination on each trial. The folder contained 21,083 generated files of 329,316 random bytes each, grouped in 165 subfolders, plus an empty folder. The payload was **6,942,969,228 bytes**. No user project files were copied.
 
-## Median times in seconds
+## Immediate copy of a missing folder
+
+The same file count and payload on the same two Macs, using the direct path for a selected missing folder. This was one release-mode run per direction with generated random files, an empty folder, and a relative symlink. SSH was already connected. The timer starts before checking the destination names. The first progress event is a conservative upper bound on time to first data. The copy interval ends when Whisk confirms the transfer into private storage. Total time includes checksum verification, publication, and Undo preparation.
+
+| Direction | First progress | Copy complete | Verified total |
+|---|---:|---:|---:|
+| Push | 0.320 s | 2.821 s | 11.000 s |
+| Pull | 0.189 s | 6.662 s | 13.668 s |
+
+Use the same peer and Whisk environment variables as below with `PAIRSYNC_QUICK_BENCH=1 swift test -c release --filter QuickCopyTests.testThunderboltSelection`. The reviewed path below measures a separate workflow.
+
+## Reviewed transfer medians in seconds
 
 | Direction | Engine | Preview and prepare | Copy | Verify | Total | Copy MB/s |
 |---|---|---:|---:|---:|---:|---:|

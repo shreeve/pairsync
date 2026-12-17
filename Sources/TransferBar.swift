@@ -50,7 +50,7 @@ struct TransferBar: View {
                         .font(.system(size: 15, weight: .semibold))
                         .accessibilityIdentifier("activity")
                     HStack(spacing: 7) {
-                        if let progress = workspace.progress, progress.total > 0 {
+                        if let progress = workspace.progress, progress.total > 0 || progress.completed != nil {
                             Text(progress.label)
                                 .monospacedDigit()
                                 .layoutPriority(1)

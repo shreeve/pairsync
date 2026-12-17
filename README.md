@@ -54,9 +54,9 @@ When you open a folder, the previous list stays visible until the new one is rea
 ## Choose what to copy
 
 1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder. Double-click a file to inspect it with **Quick Look**.
-2. Set **→** or **←** between **Mirror** and **Update**. Check the **Source** and **Destination** labels and the arrow on Preview. Only selections on the source side determine what gets copied.
+2. Set **→** or **←** between **Mirror** and **Update**. Check the **Source** and **Destination** labels and the arrow on the action button. Only selections on the source side determine what gets copied.
 3. Click to check or uncheck an item. **Shift-click** selects a range. **⌘-click** toggles another item and **⇧⌘-click** adds a separate range. **All** selects visible entries. A checked folder includes its hidden contents.
-4. Choose **Mirror** or **Update**. Click **?** to compare them. Click **Preview Mirror** or **Preview Update** to review the endpoints, sizes and proposed changes. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default.
+4. Choose **Mirror** or **Update**. Click **?** to compare them. The button shows **Copy** or **Sync** and the number of selected items. Use the Sync menu to preview any selection. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default.
 5. After a verified sync, PairSync clears the source checks. To keep them, enable **Settings → Sync → Keep source items selected after a successful sync**. A cancelled or partial sync leaves them in place.
 
 | Button | Subtitle | What happens at the destination |
@@ -66,9 +66,16 @@ When you open a folder, the previous list stays visible until the new one is rea
 
 **Both modes can overwrite files and replace objects of a different type.** A selected file can replace a folder with the same name. Sync operations bypass the Trash. PairSync saves affected destination items before making changes. Keep a separate backup of anything irreplaceable.
 
-### Skip the review with Option-click
+### Copy what’s missing. Sync what exists.
 
-Hold **Option** over Preview. The button changes to **Update Now** or **Mirror Now**. Clicking it can immediately overwrite matching files, even newer ones. PairSync still calculates the changes, saves recovery copies and verifies the result. **Deletions or replacements of one type with another always open a review for approval.** An empty selection still requires explicit permission to sync the entire folder. Menu commands and keyboard shortcuts always preview.
+| Selected names at the destination | Click | Option-click |
+|---|---|---|
+| All missing | **Copy N items** starts copying | Same |
+| Any matching name | **Sync N items** opens the preview | **Copy N items** starts Quick Sync |
+
+The count includes every selected top-level item. PairSync uses the current listings, including hidden destination items, for the label. It checks again before copying. A normal **Copy** click authorizes additions only. If the listing was stale, existing items require review.
+
+**Quick Sync can overwrite matching files, including newer ones.** Deletions and type replacements still require approval. Menu commands and keyboard shortcuts always preview. With no selection, PairSync asks before using the entire folder.
 
 ## Review the preview
 
@@ -93,15 +100,15 @@ PairSync uses rsync archive mode for ordinary copies and recovery. It copies sel
 
 ## How PairSync chooses a transfer
 
-PairSync uses rsync to compare the two sides. The **Thunderbolt** label shows which connection is active. During a copy, the badge beside the progress bar identifies the engine moving data. The completed transfer and **Show Log** record which engines contributed.
+PairSync checks the selected names first. With Whisk enabled on a verified cable, Copy and Quick Sync stream eligible missing items together without a recursive dry run. For a mixed Quick Sync, rsync compares the other selected names in parallel. PairSync verifies the private copy by checksum and uses the resulting paths for Undo before publishing the new items. The byte counter starts without a total because the stream discovers the files as it goes. The **Thunderbolt** label shows which connection is active. During a copy, the badge beside the progress bar identifies the engine moving data. The completed transfer and **Show Log** record which engines contributed.
 
-- **Whisk** can send thousands of new files and folders in one encrypted stream. Choose **Update** and enable both **Settings → Sync → Accelerate additions over SSH** and **Use Whisk on Thunderbolt**. The second option is off by default. The preview bundles Whisk. Otherwise install Whisk 0.2 in Applications on the controlling Mac. Whisk uses the verified Thunderbolt login for setup and may install its helper at `~/.local/bin/whisk` on the peer.
+- **Whisk** can send thousands of new files and folders in one encrypted stream. Enable both **Settings → Sync → Accelerate additions over SSH** and **Use Whisk on Thunderbolt**. The second option is off by default. The preview bundles Whisk. A separately installed Whisk in Applications must support the matching selection protocol. Whisk uses the verified Thunderbolt login for setup and may install its helper at `~/.local/bin/whisk` on the peer.
 - **SFTP** can use up to four channels for eligible new files of at least 256 MiB when Whisk is unavailable or disabled.
-- **rsync** handles changes to existing files, so it can reuse matching blocks. It also handles small jobs, local copies, Mirror, Undo, and replacements. Turn off **Accelerate additions over SSH** to use rsync alone.
+- **rsync** handles changes to existing files, so it can reuse matching blocks. It also handles local copies, reviewed Mirror operations, Undo, and replacements. Turn off **Accelerate additions over SSH** to use rsync alone.
 
-PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](Docs/whisk-benchmark.md) for measured times.
+For a reviewed Update, PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](Docs/whisk-benchmark.md) for measured times.
 
-Acceleration requires rsync 3, compatible system Ruby, and a destination on the same volume as private temporary storage. Batches also require a source that supports APFS clones into temporary storage. PairSync checks the private clone against the preview and validates the received paths before publishing. Unsupported entries such as sparse files or links leaving a new folder can send the job back to rsync. PairSync also uses rsync for individual files that compress well.
+Acceleration requires rsync 3, compatible system Ruby, and a destination on the same volume as private temporary storage. Reviewed batches also require a source that supports APFS clones into temporary storage. The direct path for missing items skips the source clone. Unsupported entries such as sparse files or links leaving a new folder can send the job back to rsync. PairSync also uses rsync for individual files that compress well.
 
 PairSync rechecks the preview before it creates anything in the destination. Each staged item requires a free name. If staging fails, PairSync discards the private copies and rechecks before trying rsync. Once publication begins, an error stops the sync. Check the log for partial changes. The final checksum check covers every engine and produces a single Undo record. After an interruption, the next eligible accelerated sync with the same Mac can clean up leftover staging files.
 

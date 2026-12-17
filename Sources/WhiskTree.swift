@@ -51,6 +51,7 @@ extension ParallelStage {
         let names: [String]
         let token: String
         let seal: String
+        var named = false
     }
 
     func stageTrees(_ trees: [WhiskTree], size: Int64, snapshot: ParallelStage, engine: WhiskTransfer,
@@ -145,11 +146,11 @@ extension ParallelStage {
     check_tree(dest, fields, names)
     """#
 
-    private static let sealTree = #"""
+    static let sealTree = #"""
     token, parent, *manifest = fields
     private_dir(root)
     abort unless identity(File.lstat(root)) == parent
-    print check_tree(root + "/" + token, manifest)
+    print check_tree(root + "/" + token, manifest.empty? ? nil : manifest)
     """#
 
     static let publishTrees = #"""
@@ -157,12 +158,12 @@ extension ParallelStage {
     ptr = Fiddle::TYPE_VOIDP
     move = Fiddle::Function.new(Fiddle::Handle::DEFAULT["renamex_np"], [ptr, ptr, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
     private_dir(root)
-    token, sealed = fields.shift(2)
+    token, sealed, layout = fields.shift(3)
     batch = root + "/" + token
     abort "The staged folder changed" unless check_tree(batch) == sealed
     names = fields.shift(Integer(fields.shift))
     names.each_with_index do |name, index|
-      path = batch + "/" + index.to_s
+      path = batch + "/" + (layout == "named" ? name : index.to_s)
       Dir.chdir(".") do
         leaf = parents(name) {}
         # RENAME_EXCL fails even if a late arrival is an empty folder.

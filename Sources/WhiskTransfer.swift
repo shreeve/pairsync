@@ -17,7 +17,7 @@ struct WhiskTransfer: Sendable {
               socket.hasSuffix("/" + route.socket),
               FileManager.default.isExecutableFile(atPath: executable),
               let version = try? await Command(executable, ["--whisk-protocol"]).run().output(),
-              version == "WHISK-5\n" else { return nil }
+              version == "WHISK-6\n" else { return nil }
         return Self(executable: executable, control: String(socket.dropFirst("ControlPath=".count)), peer: route.peer)
     }
 
@@ -29,33 +29,42 @@ struct WhiskTransfer: Sendable {
         var message: String?
     }
 
+    struct Receipt: Sendable {
+        let entries: Int
+        let bytes: Int64
+    }
+
     private actor Events {
         var routed = false
-        var completed = false
+        var receipt: Receipt?
         var problem: String?
-        func consume(_ lines: [String], error: Bool, size: Int64, entries: Int) -> Int64? {
+        func consume(_ lines: [String], error: Bool) -> Int64? {
             var bytes: Int64?
             for line in lines {
                 if error { problem = line; continue }
-                guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)), !completed else {
+                guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)), receipt == nil else {
                     problem = "Unexpected Whisk output."
                     continue
                 }
                 switch event.event {
                 case "route": routed = event.transport == "direct"
                 case "progress":
-                    if let n = event.bytes, n >= 0 { bytes = min(n, size) }
-                case "complete": completed = routed && event.entries == entries && event.bytes == size
+                    if let n = event.bytes, n >= 0 { bytes = n }
+                case "complete":
+                    if routed, let count = event.entries, count > 0, let n = event.bytes, n >= 0 {
+                        receipt = Receipt(entries: count, bytes: n)
+                    } else { problem = "Whisk did not confirm a direct transfer." }
                 case "error": problem = event.message ?? "Whisk stopped before completion."
                 default: problem = "Unexpected Whisk output."
                 }
             }
             return bytes
         }
-        func validate(_ status: Int32) throws {
-            guard status == 0, completed, problem == nil else {
+        func validate(_ status: Int32) throws -> Receipt {
+            guard status == 0, let receipt, problem == nil else {
                 throw UserError(problem ?? "Whisk did not confirm a complete transfer.")
             }
+            return receipt
         }
     }
 
@@ -66,14 +75,28 @@ struct WhiskTransfer: Sendable {
         let pin = sourceID.map { ["--expect-file", $0 + ":\(file.size)"] } ?? []
         let args = ["--json", "--ssh-control", control] + pin + ["--"]
             + (file.upload ? [file.local, remote] : [remote, file.local])
-        let events = Events()
-        let result = try await Command(executable, args).run { lines, error in
-            if let bytes = await events.consume(lines, error: error, size: file.size, entries: entries) {
-                await progress(bytes)
-            }
+        let receipt = try await run(args) { await progress(min(file.size, $0)) }
+        guard receipt.entries == entries, receipt.bytes == file.size else {
+            throw UserError("Whisk copied a different number of entries or bytes than expected.")
         }
-        try await events.validate(result.status)
-        try Task.checkCancellation()
         await progress(file.size)
+    }
+
+    func copySelection(_ names: [String], source: SyncEndpoint, target: SyncEndpoint,
+                       progress: @escaping @Sendable (Int64) async -> Void) async throws -> Receipt {
+        let from = source.host == nil ? source.dir : peer + ":" + source.dir
+        let to = target.host == nil ? target.dir : peer + ":" + target.dir
+        let args = ["--json", "--ssh-control", control, "--files-from0", "--", from, to]
+        return try await run(args, input: names.nulDelimited, progress: progress)
+    }
+
+    private func run(_ args: [String], input: Data? = nil,
+                     progress: @escaping @Sendable (Int64) async -> Void) async throws -> Receipt {
+        let events = Events()
+        let result = try await Command(executable, args, input: input).run { lines, error in
+            if let bytes = await events.consume(lines, error: error) { await progress(bytes) }
+        }
+        try Task.checkCancellation()
+        return try await events.validate(result.status)
     }
 }

@@ -83,12 +83,16 @@ struct TransferProgress: Equatable {
     }
 
     var label: String {
+        if total == 0, let completed { return completed.formattedFileSize }
         guard let completed, let fraction else { return "\(total.formattedFileSize) total" }
         return "\(completed.formattedFileSize) of \(total.formattedFileSize)  ·  \(Int(fraction * 100))%"
     }
 
     mutating func update(bytes: Int64?, item: String?) {
-        if let bytes { completed = min(total, max(completed ?? 0, bytes)) }
+        if let bytes {
+            let value = max(completed ?? 0, bytes)
+            completed = total > 0 ? min(total, value) : value
+        }
         if let item { self.item = item }
     }
 }
@@ -128,7 +132,15 @@ final class ProgressDisplay {
     }
 }
 
-enum SyncIntent { case preview, syncNow }
+enum SyncIntent {
+    case preview, copy, syncNow
+
+    func actionTitle(count: Int, mode: SyncMode, option: Bool) -> String {
+        if count == 0 { return option ? "\(mode.rawValue) Now" : "Preview \(mode.rawValue)" }
+        let items = count == 1 ? "1 item" : "\(count.formatted()) items"
+        return (self == .copy || option ? "Copy " : "Sync ") + items
+    }
+}
 
 /// Keep a compact receipt, never the full change list or the recovery lock.
 struct TransferResult {
@@ -221,11 +233,14 @@ final class Workspace {
     }
 
     @ObservationIgnored private let defaults: UserDefaults
+    private let whiskExecutable: String
     @ObservationIgnored private var job: Task<Void, Never>?
     @ObservationIgnored private var transferStarted = false
 
     init(leftPath: String = NSHomeDirectory(), rightPath: String = NSHomeDirectory(),
-         defaults: UserDefaults = .standard, recovery: RecoveryStore = RecoveryStore()) {
+         defaults: UserDefaults = .standard, recovery: RecoveryStore = RecoveryStore(),
+         whiskExecutable: String = WhiskTransfer.installed) {
+        self.whiskExecutable = whiskExecutable
         self.recovery = recovery
         hasUndo = recovery.hasLatest
         self.defaults = defaults
@@ -277,6 +292,23 @@ final class Workspace {
         start(mode, direction: requested, intent: .preview)
     }
 
+    // The visible label is a hint. Always recheck the filesystem at click time.
+    var selectionIntent: SyncIntent {
+        let selection = source.displayedSelection
+        guard !selection.isEmpty else { return .preview }
+        let fold = { (name: String) in name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX")) }
+        let existing = Set(destination.displayedItems.lazy.map { fold($0.name) })
+        let selected = source.displayedItems.filter { selection.contains($0.id) }
+        guard selected.count == selection.count, selected.allSatisfy({ !existing.contains(fold($0.name)) })
+        else { return .preview }
+        return .copy
+    }
+
+    func copySelection() {
+        guard !source.selection.isEmpty else { return }
+        start(mode, direction: nil, intent: .copy)
+    }
+
     func syncNow() {
         start(mode, direction: nil, intent: .syncNow)
     }
@@ -317,17 +349,25 @@ final class Workspace {
 
     private func prepareReview(_ plan: SyncPlan, intent: SyncIntent) {
         let leftID = left.revision, rightID = right.revision
-        launch(intent == .syncNow ? .planning : .previewing) {
-            self.log.append((intent == .syncNow ? "Quick sync" : "Preview") + " • " + plan.title)
+        launch(intent == .preview ? .previewing : .planning) {
+            self.log.append((intent == .preview ? "Preview" : intent == .copy ? "Copy" : "Quick sync") + " • " + plan.title)
             self.log.append("\(plan.source.label.displayPath) → \(plan.destination.label.displayPath)")
+            if intent != .preview, self.parallelTransfers, self.useWhisk,
+               try await self.copyMissing(plan, copyOnly: intent == .copy, leftID: leftID, rightID: rightID) {
+                return
+            }
             let preview = try await self.recovery.preview(plan)
             try Task.checkCancellation()
             try self.requireCurrent(leftID, rightID)
             let request = Review(preview: preview, undo: nil, leftRevision: leftID, rightRevision: rightID,
                                  intent: intent)
-            // Option-click skips only the review UI. Keep the workspace locked
-            // from the dry run through recovery, path checks and verification.
-            if intent == .syncNow && !preview.hasDestructiveChanges {
+            // The Copy button never authorizes an update, even on a stale listing.
+            var additionsOnly = false
+            if intent == .copy, case .selection(let names) = plan.scope,
+               preview.changes.allSatisfy({ $0.kind == .add }) {
+                additionsOnly = try await plan.destination.existingPaths(names).isEmpty
+            }
+            if (intent == .syncNow || additionsOnly) && !preview.hasDestructiveChanges {
                 guard !preview.changes.isEmpty else {
                     self.status = "No changes needed"
                     self.log.append(self.status)
@@ -344,6 +384,65 @@ final class Workspace {
             }
             self.log.append(([self.status] + summary + [preview.transferSummary]).joined(separator: " • "))
         }
+    }
+
+    private func copyMissing(_ plan: SyncPlan, copyOnly: Bool, leftID: UUID, rightID: UUID) async throws -> Bool {
+        var refreshed = false
+        defer {
+            transferEngine = nil
+            progressDisplay = nil
+            hasUndo = recovery.hasLatest
+            if transferStarted && !refreshed { destination.refresh() }
+        }
+        let receipt = try await QuickCopy.run(plan, store: recovery, whisk: whiskExecutable,
+                                              copyOnly: copyOnly, willPublish: {
+            try await MainActor.run {
+                try self.requireCurrent(leftID, rightID)
+                try Task.checkCancellation()
+                self.transferStarted = true
+            }
+        }, report: { event in
+            await MainActor.run {
+                if Task.isCancelled { return }
+                switch event {
+                case .copying(let bytes):
+                    if self.transferEngine == nil {
+                        self.log.append("Whisk • Copying new items over Thunderbolt")
+                        self.activity = .transferring
+                        self.transferTarget = plan.destination
+                        self.transferEngine = .whisk
+                        self.progressDisplay = ProgressDisplay(total: 0)
+                    }
+                    self.progressDisplay?.update { $0.stage(bytes: bytes, name: "New items") }
+                case .applying(let staged, let total):
+                    self.activity = .transferring
+                    self.transferEngine = .rsync
+                    self.progressDisplay = ProgressDisplay(total: total, staged: staged)
+                case .checking:
+                    self.progressDisplay = nil
+                    self.activity = .finishing
+                case .fallback(let reason):
+                    self.log.append("Using the standard comparison. " + reason)
+                    self.activity = .planning
+                }
+            }
+        })
+        guard let receipt else { return false }
+        if !keepSelection, !Task.isCancelled, source.revision == (plan.direction == .leftToRight ? leftID : rightID) {
+            source.clearAfterSync()
+        }
+        status = "Sync completed"
+        log.append("Transferred with " + receipt.engines)
+        log.append("✓ " + status)
+        let files = receipt.files == 1 ? "1 file" : "\(receipt.files.formatted()) files"
+        let detail = "\(receipt.engines)  ·  \(plan.destination.folderName)  ·  \(receipt.bytes.formattedFileSize) in \(files)"
+        // Refresh before capturing the revisions displayed by the receipt.
+        destination.refresh()
+        refreshed = true
+        result = TransferResult(verified: true, undo: false, destination: plan.destination,
+                                detail: detail, elapsed: Date().timeIntervalSince(started),
+                                leftRevision: left.revision, rightRevision: right.revision)
+        return true
     }
 
     func undoLastSync() {
@@ -411,7 +510,7 @@ final class Workspace {
             }
         }
         let replacements = Set(preview.changes.filter { $0.kind == .replace }.map(\.path))
-        let result = try await transfer.runTransfer(accelerated: parallelTransfers, whisk: useWhisk ? WhiskTransfer.installed : nil, willApply: { command, staged in
+        let result = try await transfer.runTransfer(accelerated: parallelTransfers, whisk: useWhisk ? whiskExecutable : nil, willApply: { command, staged in
             try await MainActor.run {
                 try self.requireCurrent(approved.leftRevision, approved.rightRevision, undo: undo != nil)
                 try Task.checkCancellation()

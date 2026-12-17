@@ -26,6 +26,7 @@ final class FileBrowserViewModel {
     /// presents the last complete listing until its replacement can be drawn.
     private struct Listing {
         let endpoint: SyncEndpoint
+        let items: [FileItem]
         let rows: [FileItem]
         let selection: Set<String>
         let hiddenCount: Int
@@ -53,6 +54,7 @@ final class FileBrowserViewModel {
     var home: String { remote == nil ? NSHomeDirectory() : remoteHome }
     var isReady: Bool { !isLoading && !editingConnection && loadError == nil }
     var displayedEndpoint: SyncEndpoint { previous?.endpoint ?? endpoint }
+    var displayedItems: [FileItem] { previous?.items ?? items }
     var displayedSelection: Set<String> { previous?.selection ?? selection }
     var visibleItems: [FileItem] { previous?.rows ?? rows }
     var hiddenCount: Int { previous?.hiddenCount ?? (items.count - rows.count) }
@@ -211,7 +213,7 @@ final class FileBrowserViewModel {
                 previous = nil
                 hasListing = false
             } else if previous == nil, hasListing {
-                previous = Listing(endpoint: endpoint, rows: rows, selection: selection, hiddenCount: hiddenCount)
+                previous = Listing(endpoint: endpoint, items: items, rows: rows, selection: selection, hiddenCount: hiddenCount)
             }
             selection = []
             selectionNeedsReview = false

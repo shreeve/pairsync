@@ -100,20 +100,24 @@ struct SyncControls: View {
     }
 
     private func previewButton(width: CGFloat) -> some View {
-        let quick = optionDown && workspace.canPreview
-        let title = quick ? "\(mode.rawValue) Now" : "Preview \(mode.rawValue)"
+        let count = workspace.source.displayedSelection.count
+        let intent = workspace.selectionIntent
+        let quick = optionDown && workspace.canPreview && intent != .copy
+        let title = intent.actionTitle(count: count, mode: mode, option: quick)
+        let hint = intent == .copy ? "Copy to \(destination.folderName). Existing items require review."
+            : quick ? quickHint : "Preview \(mode.rawValue) \(direction.arrow) (\(direction.shortcut(for: mode)))\n\(quickHint)"
         return Button {
-            // Modifier changes drive the visual hint only. Require Option on
-            // this click, so a stale indicator or keyboard shortcut can't write.
-            if let event = NSApp.currentEvent,
+            // Never let a stale modifier turn an ordinary sync into an overwrite.
+            if intent != .copy, let event = NSApp.currentEvent,
                (event.type == .leftMouseDown || event.type == .leftMouseUp),
                event.modifierFlags.contains(.option) {
                 onPreview(.syncNow)
             } else {
-                onPreview(.preview)
+                onPreview(intent)
             }
         } label: {
             Text(title)
+                .lineLimit(1).minimumScaleFactor(0.8)
                 .contentTransition(.opacity)
                 .frame(width: width - 36)
                 .overlay(alignment: direction == .leftToRight ? .trailing : .leading) {
@@ -124,9 +128,9 @@ struct SyncControls: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.1), value: optionDown)
         .accessibilityIdentifier("sync.preview")
         .accessibilityLabel("\(title). \(direction.label). \(mode.subtitle).")
-        .accessibilityHint(mode.description + " " + quickHint)
-        .accessibilityAction(named: "\(mode.rawValue) Now") { onPreview(.syncNow) }
-        .help("Preview \(mode.rawValue) \(direction.arrow) (\(direction.shortcut(for: mode)))\n\(quickHint)")
+        .accessibilityHint(hint)
+        .accessibilityAction(named: "\(mode.rawValue) Now") { onPreview(intent == .copy ? .copy : .syncNow) }
+        .help(hint)
         .focused(focus, equals: .action)
         .disabled(!workspace.canPreview)
     }
@@ -223,12 +227,14 @@ struct SyncControls: View {
     }
 
     private var explanation: some View {
-        let description = mode == .mirror ? "Remove extra items in mirrored folders."
+        let overriding = optionDown && !workspace.source.displayedSelection.isEmpty && workspace.selectionIntent == .preview
+        let description = overriding ? "Matching files can be overwritten."
+            : mode == .mirror ? "Remove extra items in mirrored folders."
             : "Add and update files in \(destination.folderName)."
         return VStack(alignment: .leading, spacing: 4) {
-            Text(mode.subtitle)
+            Text(overriding ? "Quick Sync" : mode.subtitle)
                 .font(.system(size: size.points(13, 13, 14), weight: .semibold))
-                .foregroundStyle(mode == .mirror ? Ink.caution : Ink.text)
+                .foregroundStyle(overriding || mode == .mirror ? Ink.caution : Ink.text)
             Text(description)
                 .font(.system(size: size.points(12, 12, 13)))
                 .foregroundStyle(Ink.secondary)
