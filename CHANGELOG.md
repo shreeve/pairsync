@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1 · December 17, 2026
+
+### Clearer transfer progress
+
+- Follow the live tally and transfer speed in compact units such as **931MB**, **2.6GB**, and **13.2GB/s**.
+- Fixed a progress display issue with rsync clients that append a B to the byte count. PairSync shows the amount copied, percentage, speed, and time in the progress bar and keeps the filename separate.
+
 ## 0.12.0 · December 17, 2026
 
 ### One button for Copy and Sync

@@ -2,7 +2,7 @@ import Foundation
 
 /// The local client's progress2 byte counter covers all transferred files.
 /// Its percentage can include unchanged files, so use the reviewed total.
-enum RsyncProgress {
+struct RsyncProgress: Sendable {
     static let options = ["--info=progress2", "--no-human-readable", "--outbuf=L"]
 
     // Older local rsync 3 builds can still sync with an indeterminate indicator.
@@ -11,12 +11,29 @@ enum RsyncProgress {
         return (try? await probe.run().status) == 0
     }
 
-    static func bytes(in line: String) -> Int64? {
-        let columns = line.split(separator: " ", maxSplits: 3)
-        guard columns.count == 4, columns[1].last == "%", columns[2].hasSuffix("/s"),
-              let percent = Int(columns[1].dropLast()), (0...100).contains(percent),
-              let bytes = Int64(columns[0]), bytes >= 0 else { return nil }
-        return bytes
+    let bytes: Int64
+    let rate: Double?
+    let time: String?
+
+    init?(_ line: String) {
+        let columns = line.split(whereSeparator: \.isWhitespace)
+        guard columns.count >= 4, columns[1].last == "%", columns[2].hasSuffix("/s"),
+              let percent = Int(columns[1].dropLast()), (0...100).contains(percent) else { return nil }
+        // Some clients append B even with --no-human-readable. A scaled
+        // counter (e.g. 2MB) cannot supply an exact byte count.
+        let counter = columns[0]
+        guard let bytes = Int64(counter.last == "B" ? counter.dropLast() : counter), bytes >= 0 else { return nil }
+        self.bytes = bytes
+        let speed = columns[2].dropLast(2)
+        let number = speed.prefix { $0.isNumber || $0 == "." }
+        let suffix = speed.dropFirst(number.count)
+        if let value = Double(number), let index = Units.prefixes.firstIndex(where: { suffix == $0 + "B" }) {
+            rate = value * pow(1000, Double(index))
+        } else {
+            rate = nil
+        }
+        let clock = columns[3]
+        time = clock.contains(":") && clock.allSatisfy { $0.isNumber || $0 == ":" } ? String(clock) : nil
     }
 }
 

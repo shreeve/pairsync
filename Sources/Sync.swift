@@ -59,20 +59,44 @@ enum Activity: String {
     var canCancel: Bool { [.previewing, .planning, .saving, .transferring, .restoring, .finishing].contains(self) }
 }
 
+/// Transfer's decimal scaling for inline byte counters. Round before
+/// changing prefixes, and retain one more digit for live speeds.
+enum Units {
+    static let prefixes = ["", "k", "M", "G", "T", "P", "E"]
+
+    static func scale(_ value: Double, unit: String = "B") -> String {
+        guard value >= 0, value.isFinite else { return "—" }
+        var slot = 0
+        var divisor = 1.0
+        while value / divisor >= 999.5 && slot + 1 < prefixes.count {
+            slot += 1
+            divisor *= 1000
+        }
+        let shown = value / divisor
+        guard shown < 999.5 else { return "—" }
+        let tenths = Int((value / (divisor / 10)).rounded())
+        let digits = slot > 0 && tenths < (unit == "B/s" ? 1000 : 100)
+            ? "\(tenths / 10).\(tenths % 10)" : String(Int(shown.rounded()))
+        return digits + prefixes[slot] + unit
+    }
+}
+
 struct TransferProgress: Equatable {
     let total: Int64
     private(set) var completed: Int64?
     private(set) var item = ""
     private var stagingStart: ContinuousClock.Instant?
-    private(set) var stagingRate: String?
+    private var stagingBytesPerSecond: Double?
+    private var rsyncRate: Double?
+    private var rsyncTime: String?
+    var stagingRate: String? { stagingBytesPerSecond.map { Units.scale($0, unit: "B/s") } }
 
     mutating func stage(bytes: Int64, name: String, now: ContinuousClock.Instant = .now) {
         update(bytes: bytes, item: name)
         guard let stagingStart else { self.stagingStart = now; return }
         let duration = (now - stagingStart) / .seconds(1)
         guard duration >= 0.5, bytes > 0 else { return }
-        let rate = Double(bytes) / duration
-        stagingRate = "\(Int64(min(rate, Double(Int64.max / 2))).formattedFileSize)/s"
+        stagingBytesPerSecond = Double(bytes) / duration
     }
 
     init(total: Int64) { self.total = total }
@@ -83,12 +107,20 @@ struct TransferProgress: Equatable {
     }
 
     var label: String {
-        if total == 0, let completed { return completed.formattedFileSize }
-        guard let completed, let fraction else { return "\(total.formattedFileSize) total" }
-        return "\(completed.formattedFileSize) of \(total.formattedFileSize)  ·  \(Int(fraction * 100))%"
+        if total == 0, let completed { return Units.scale(Double(completed)) }
+        let size = Units.scale(Double(total))
+        guard let completed, let fraction else { return "\(size) total" }
+        var result = "\(Units.scale(Double(completed))) of \(size)  ·  \(Int(fraction * 100))%"
+        if let rsyncRate { result += "  ·  " + Units.scale(rsyncRate, unit: "B/s") }
+        if let rsyncTime { result += "  ·  " + rsyncTime }
+        return result
     }
 
-    mutating func update(bytes: Int64?, item: String?) {
+    mutating func update(bytes: Int64?, item: String?, sample: RsyncProgress? = nil) {
+        if let sample {
+            rsyncRate = sample.rate
+            rsyncTime = sample.time
+        }
         if let bytes {
             let value = max(completed ?? 0, bytes)
             completed = total > 0 ? min(total, value) : value
@@ -561,17 +593,18 @@ final class Workspace {
         }, progress: { bytes, name in
             await MainActor.run { self.progressDisplay?.update { $0.stage(bytes: bytes, name: name) } }
         }) { lines, isError, staged in
-            var bytes: Int64?
+            var progress: RsyncProgress?
             let messages = isError ? lines : lines.compactMap { line -> String? in
-                if !line.hasPrefix("PS|"), let value = RsyncProgress.bytes(in: line) {
-                    bytes = max(bytes ?? 0, staged + min(value, preview.transferBytes - staged))
+                if !line.hasPrefix("PS|"), let sample = RsyncProgress(line) {
+                    if sample.bytes >= (progress?.bytes ?? 0) { progress = sample }
                     return nil
                 }
                 guard let change = try? FileChange(line[...]) else { return line }
                 let kind = change.kind == .add && replacements.contains(change.path) ? .replace : change.kind
                 return "\(kind.rawValue)  \(change.displayPath)"
             }
-            await self.receive(messages, isError: isError, bytes: bytes)
+            let bytes = progress.map { staged + min($0.bytes, preview.transferBytes - staged) }
+            await self.receive(messages, isError: isError, bytes: bytes, sample: progress)
         }
         self.progressDisplay = nil
         switch result.status {
@@ -608,9 +641,9 @@ final class Workspace {
         }
     }
 
-    private func receive(_ lines: [String], isError: Bool, bytes: Int64?) {
+    private func receive(_ lines: [String], isError: Bool, bytes: Int64?, sample: RsyncProgress?) {
         if !lines.isEmpty { log.append(lines, isError: isError) }
-        if !isError { progressDisplay?.update { $0.update(bytes: bytes, item: lines.last) } }
+        if !isError { progressDisplay?.update { $0.update(bytes: bytes, item: lines.last, sample: sample) } }
     }
 
     func previewFile(_ item: FileItem, on side: Side) {

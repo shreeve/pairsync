@@ -3,10 +3,36 @@ import XCTest
 
 @MainActor
 final class CommandTests: XCTestCase {
+    func testCompactTransferUnits() {
+        XCTAssertEqual(Units.scale(0), "0B")
+        XCTAssertEqual(Units.scale(931_000_000), "931MB")
+        XCTAssertEqual(Units.scale(93_000_000), "93MB")
+        XCTAssertEqual(Units.scale(9_300_000), "9.3MB")
+        XCTAssertEqual(Units.scale(900_000), "900kB")
+        XCTAssertEqual(Units.scale(999_499), "999kB")
+        XCTAssertEqual(Units.scale(999_500), "1.0MB")
+        XCTAssertEqual(Units.scale(9_950_000), "10MB")
+        XCTAssertEqual(Units.scale(13_200_000_000, unit: "B/s"), "13.2GB/s")
+        XCTAssertEqual(Units.scale(Double(Int64.max)), "9.2EB")
+        XCTAssertEqual(Units.scale(.infinity), "—")
+    }
+
+    func testProgressAcceptsRsyncWithExplicitByteSuffix() throws {
+        let line = "  2572173305B  13%  52282053B/s   0:00:31"
+        let sample = try XCTUnwrap(RsyncProgress(line))
+        XCTAssertEqual(sample.bytes, 2_572_173_305)
+        var progress = TransferProgress(total: 19_260_000_000)
+        progress.update(bytes: sample.bytes, item: "Movie.mov", sample: sample)
+        XCTAssertEqual(progress.label, "2.6GB of 19GB  ·  13%  ·  52.3MB/s  ·  0:00:31")
+        XCTAssertEqual(progress.item, "Movie.mov")
+        XCTAssertEqual(RsyncProgress("7500000000 24% 500.00MB/s 0:00:15 (xfr#1)")?.rate, 500_000_000)
+        XCTAssertNil(RsyncProgress("25MB  13%  52282053B/s   0:00:31")?.bytes)
+    }
+
     func testProgressUsesByteCountsInsteadOfRsyncPercent() throws {
         var progress = TransferProgress(total: 15_000_000_000)
         XCTAssertNil(progress.fraction)
-        let value = RsyncProgress.bytes(in: "  7500000000  24%   500.00MB/s   0:00:15")
+        let value = RsyncProgress("  7500000000  24%   500.00MB/s   0:00:15")?.bytes
         progress.update(bytes: value, item: "Movie.mov")
         XCTAssertEqual(progress.fraction, 0.5)
         XCTAssertTrue(progress.label.contains("50%"))
@@ -16,10 +42,10 @@ final class CommandTests: XCTestCase {
         progress.update(bytes: 15_000_000_100, item: nil)
         XCTAssertEqual(progress.fraction, 1)
         XCTAssertNil(TransferProgress(total: 0).fraction)
-        XCTAssertNil(RsyncProgress.bytes(in: "PS|>f+++++++++|10|time|999 50% movie.mp4"))
-        XCTAssertNil(RsyncProgress.bytes(in: "15  120%  30.00MB/s   0:00:00"))
-        XCTAssertNil(RsyncProgress.bytes(in: "15  50%  report.txt"))
-        XCTAssertNil(RsyncProgress.bytes(in: "-1  20%  30.00MB/s   0:00:00"))
+        XCTAssertNil(RsyncProgress("PS|>f+++++++++|10|time|999 50% movie.mp4")?.bytes)
+        XCTAssertNil(RsyncProgress("15  120%  30.00MB/s   0:00:00")?.bytes)
+        XCTAssertNil(RsyncProgress("15  50%  report.txt")?.bytes)
+        XCTAssertNil(RsyncProgress("-1  20%  30.00MB/s   0:00:00")?.bytes)
     }
 
     func testStagingRateUsesCumulativeBytesAndElapsedTime() {
@@ -29,7 +55,7 @@ final class CommandTests: XCTestCase {
         XCTAssertNil(progress.stagingRate)
         progress.stage(bytes: 250_000_000, name: "new", now: start + .seconds(2))
         XCTAssertEqual(progress.fraction, 0.5)
-        XCTAssertEqual(progress.stagingRate, Int64(125_000_000).formattedFileSize + "/s")
+        XCTAssertEqual(progress.stagingRate, "125MB/s")
     }
 
     func testLiveBytesArriveDuringOneLargeFile() async throws {
@@ -48,14 +74,14 @@ final class CommandTests: XCTestCase {
         defer { task.cancel() }
         try await waitFor {
             log.entries.contains { entry in
-                guard let bytes = RsyncProgress.bytes(in: entry.message) else { return false }
+                guard let bytes = RsyncProgress(entry.message)?.bytes else { return false }
                 return bytes > 0 && bytes < payload.count
             }
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: target))
         let result = try await task.value
         XCTAssertEqual(result.status, 0, result.err)
-        XCTAssertEqual(log.entries.compactMap { RsyncProgress.bytes(in: $0.message) }.last, Int64(payload.count))
+        XCTAssertEqual(log.entries.compactMap { RsyncProgress($0.message)?.bytes }.last, Int64(payload.count))
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: target)), payload)
     }
 
