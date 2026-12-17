@@ -4,16 +4,6 @@ enum SyncMode: String, CaseIterable, Sendable {
     case mirror = "Mirror"
     case update = "Update"
 
-    var icon: String { self == .mirror ? "equal" : "plus" }
-    var subtitle: String { self == .mirror ? "Deletes extras" : "Keeps extras" }
-
-    var description: String {
-        switch self {
-        case .mirror: "Makes the destination match the source. Deletes extra items in the folders you mirror."
-        case .update: "Copies new and changed files. Keeps unrelated items at the destination."
-        }
-    }
-
     var rsyncFlags: [String] {
         self == .mirror ? ["-haz", "--delete", "--force"] : ["-haz"]
     }
@@ -102,7 +92,7 @@ struct SyncPlan: Equatable, Sendable {
         return false
     }
 
-    var title: String { isUndo ? "Undo Last Sync" : "\(mode.rawValue) \(direction.arrow) \(scope.label)" }
+    var title: String { isUndo ? "Undo Last Sync" : "Sync \(direction.arrow) \(scope.label)" }
 
     /// Preview the requested scope. A confirmed transfer narrows it to the
     /// reviewed paths and the parents needed to reach them.
@@ -110,6 +100,12 @@ struct SyncPlan: Equatable, Sendable {
                  reportProgress: Bool = false, reviewed: RecoveryPaths? = nil, excluding: Set<String> = [],
                  beforeTransfer: (@Sendable () throws -> Void)? = nil) -> Command {
         var args = mode.rsyncFlags + ["--itemize-changes", "--out-format=PS|%i|%l|%M|%n"]
+        // --force exposes children displaced by a folder-to-file replacement
+        // without asking rsync to delete unrelated extras. Only enable it on
+        // write for a reviewed removal, never for an ordinary addition/update.
+        if mode == .update, dryRun || reviewed?.removed.isEmpty == false {
+            args.append("--force")
+        }
         if checksum { args.append("--checksum") }
         if sparseFiles { args.append("-S") }
         if dryRun {
@@ -118,7 +114,7 @@ struct SyncPlan: Equatable, Sendable {
             args += ["--dry-run", "--itemize-changes"]
         } else {
             if reportProgress { args += RsyncProgress.options }
-            if mode == .mirror { args.append("--max-delete=\(deletionLimit)") }
+            if mode == .mirror || reviewed?.removed.isEmpty == false { args.append("--max-delete=\(deletionLimit)") }
         }
         let remote = source.host != nil ? source : destination
         if let host = remote.host { args += host.rsyncOptions(in: remote.dir, matching: folders?.remoteID) }

@@ -39,10 +39,6 @@ enum AppTheme: String, CaseIterable {
     }
 }
 
-extension SyncMode {
-    var tint: Color { self == .mirror ? Ink.caution : Ink.link }
-}
-
 extension FileChange.Kind {
     var tint: Color {
         switch self {

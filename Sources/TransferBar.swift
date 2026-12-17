@@ -131,7 +131,7 @@ struct TransferResultBar: View {
                 .help("Preview the changes needed to undo the last sync")
                 .accessibilityIdentifier("undo")
             } else if !result.verified && !result.undo {
-                Button { workspace.preview(workspace.mode) } label: {
+                Button { workspace.preview() } label: {
                     Label("Preview Again", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(ActionStyle())

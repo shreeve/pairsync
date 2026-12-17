@@ -73,6 +73,7 @@ struct SyncPreview: Equatable, Sendable {
     let paths: RecoveryPaths
     let sourceVersions: FileVersions
     let destinationVersions: FileVersions
+    private(set) var checkBeforeDeleting = false
 
     var deletions: Int { counts[.delete, default: 0] }
     var replacements: Int { counts[.replace, default: 0] }
@@ -86,6 +87,9 @@ struct SyncPreview: Equatable, Sendable {
     /// rsync to enumerate and compare the trees a second time.
     func verifiedCommand(excluding: Set<String> = [], beforeTransfer: (@Sendable () throws -> Void)? = nil) async throws -> Command {
         guard !changes.isEmpty else { throw UserError("There are no changes to apply.") }
+        if checkBeforeDeleting {
+            try await plan.source.requireReadable(changes.filter(\.transfersFile).map(\.name))
+        }
         let reportProgress = transferBytes > 0 ? await RsyncProgress.supported.value : false
         // No parent stamp protects a top-level addition in a selection or Undo.
         if plan.scope != .folder, !paths.rootChanged,
@@ -122,7 +126,7 @@ extension SyncPlan {
         return try await (incoming, outgoing)
     }
 
-    func preview() async throws -> SyncPreview {
+    func preview(optionalDeletions: Bool = false) async throws -> SyncPreview {
         try requireRsync()
         let folders = try await validateFolders()
         let result = try await command(dryRun: true, folders: folders).run()
@@ -173,7 +177,10 @@ extension SyncPlan {
                 files += 1
             }
         }
-        if counts[.delete] != nil || counts[.replace] != nil {
+        // A review may include deletions the user will never request. In that
+        // case check readability only if the destructive command is approved.
+        let deferCheck = optionalDeletions && counts[.delete] != nil && counts[.replace] == nil
+        if !deferCheck && (counts[.delete] != nil || counts[.replace] != nil) {
             try await source.requireReadable(changes.filter(\.transfersFile).map(\.name))
         }
         // Surface destructive operations first, even when rsync reports them last.
@@ -183,6 +190,56 @@ extension SyncPlan {
         let stamps = try await versions(of: paths)
         return SyncPreview(plan: self, folders: folders, changes: ordered, counts: counts,
                            transferBytes: bytes, transferFiles: files, paths: paths,
-                           sourceVersions: stamps.source, destinationVersions: stamps.destination)
+                           sourceVersions: stamps.source, destinationVersions: stamps.destination,
+                           checkBeforeDeleting: deferCheck)
+    }
+}
+
+extension SyncPreview {
+    /// Derive the default, non-mirroring choice from the same dry run. A deletion
+    /// underneath a type replacement is inseparable from that replacement.
+    func keepingExtras() async throws -> SyncPreview {
+        guard plan.mode == .mirror, !plan.isUndo else { return self }
+        let replacements = self.replacements == 0 ? [] : Set(changes.lazy.filter { $0.kind == .replace }.map(\.name))
+        let kept = try deletions == 0 ? changes : changes.filter { change in
+            try Task.checkCancellation()
+            guard change.kind == .delete else { return true }
+            guard !replacements.isEmpty else { return false }
+            var name = change.name
+            while !replacements.contains(name) {
+                guard let slash = name.utf8.lastIndex(of: 47) else { return false }
+                name = String(decoding: name.utf8[..<slash], as: UTF8.self)
+            }
+            return true
+        }
+        let omitted = changes.count - kept.count
+        let required = deletions - omitted
+        let adjusted = try SyncPlan(from: plan.source, to: plan.destination, mode: .update, scope: plan.scope,
+                                    direction: plan.direction, checksum: plan.checksum, sparseFiles: plan.sparseFiles)
+        var totals = counts
+        totals[.delete] = required == 0 ? nil : required
+        let subset = omitted == 0 ? paths : RecoveryPaths(kept)
+        let root = plan.scope == .folder || paths.rootChanged ? ["."] : []
+        func stamps(_ versions: FileVersions, _ all: @autoclosure () -> [String],
+                    _ approved: @autoclosure () -> [String]) -> FileVersions {
+            guard omitted > 0 else { return versions }
+            let names = root + all()
+            let selected = Set(root + approved())
+            guard selected.count != names.count else { return versions }
+            guard !selected.isEmpty else { return .local([], folderAccess: nil) }
+            // Both stat formats have one ordered record per path. Preserve
+            // original stamps so an intervening edit cannot enter the review.
+            switch versions {
+            case .local(let records, let access):
+                return .local(zip(names, records).compactMap { selected.contains($0) ? $1 : nil }, folderAccess: access)
+            case .remote(let records):
+                return .remote(zip(names, records.split(separator: "\n"))
+                    .compactMap { selected.contains($0) ? $1 : nil }.joined(separator: "\n"))
+            }
+        }
+        return SyncPreview(plan: adjusted, folders: folders, changes: kept, counts: totals,
+                           transferBytes: transferBytes, transferFiles: transferFiles, paths: subset,
+                           sourceVersions: stamps(sourceVersions, paths.incoming, subset.incoming),
+                           destinationVersions: stamps(destinationVersions, paths.before, subset.before))
     }
 }

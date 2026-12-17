@@ -6,7 +6,9 @@ import Observation
 @MainActor @Observable
 final class FileBrowserViewModel {
     private(set) var endpoint: SyncEndpoint
-    private(set) var items: [FileItem] = []
+    private(set) var items: [FileItem] = [] {
+        didSet { nameIndex = nil }
+    }
     private var rows: [FileItem] = []
     private(set) var selection: Set<String> = []
     private(set) var selectionNeedsReview = false
@@ -31,7 +33,10 @@ final class FileBrowserViewModel {
         let selection: Set<String>
         let hiddenCount: Int
     }
-    private var previous: Listing?
+    private var previous: Listing? {
+        didSet { nameIndex = nil }
+    }
+    @ObservationIgnored private var nameIndex: Set<String>?
     private var loadingFrom: UUID?
     private var showHidden: Bool
     private var remoteHome = "/"
@@ -60,6 +65,21 @@ final class FileBrowserViewModel {
     var hiddenCount: Int { previous?.hiddenCount ?? (items.count - rows.count) }
     var hasPreviousListing: Bool { previous != nil }
     var folderName: String { displayedEndpoint.folderName }
+
+    /// Build this once per destination listing, including hidden entries.
+    /// Only the selected source names need folding when checks change.
+    func existingCount(for selectedPaths: Set<String>) -> Int {
+        let listing = displayedItems
+        let locale = Locale(identifier: "en_US_POSIX")
+        func fold(_ name: String) -> String { name.folding(options: .caseInsensitive, locale: locale) }
+        let existing = nameIndex ?? Set(listing.lazy.map { fold($0.name) })
+        nameIndex = existing
+        return selectedPaths.count { path in
+            guard let slash = path.utf8.lastIndex(of: 47) else { return true }
+            let name = String(decoding: path.utf8[path.utf8.index(after: slash)...], as: UTF8.self)
+            return existing.contains(fold(name))
+        }
+    }
 
     /// Only the listing that actually preceded this load can still be visible.
     func isDisplaying(_ revision: UUID) -> Bool {
@@ -170,16 +190,21 @@ final class FileBrowserViewModel {
     }
 
     func scope() throws -> SyncScope {
+        let items = try checkedItems()
+        return items.isEmpty ? .folder : .selection(items.map(\.name))
+    }
+
+    func checkedItems() throws -> [FileItem] {
         guard isReady else { throw UserError("Wait for the source folder to load.") }
         guard !selectionNeedsReview else {
             throw UserError("The previous selection was cleared. Select items or confirm the entire folder.")
         }
-        guard !selection.isEmpty else { return .folder }
-        let names = visibleItems.filter { selection.contains($0.id) }.map(\.name)
-        guard names.count == selection.count else {
+        guard !selection.isEmpty else { return [] }
+        let checked = visibleItems.filter { selection.contains($0.id) }
+        guard checked.count == selection.count else {
             throw UserError("The selection changed. Refresh and select the items again.")
         }
-        return .selection(names)
+        return checked
     }
 
     // MARK: - Navigation

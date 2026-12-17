@@ -217,8 +217,12 @@ final class QuickCopyTests: XCTestCase {
         workspace.right.open(folder)
         try await waitFor { workspace.canPreview }
         workspace.left.selectAll()
-        XCTAssertEqual(workspace.selectionIntent, .copy)
+        XCTAssertEqual(workspace.selectionSummary.intent, .copy)
         workspace.copySelection()
+        let prompt = try XCTUnwrap(workspace.copyPrompt)
+        XCTAssertEqual(Set(prompt.items.map(\.name)), ["Code", "file"])
+        XCTAssertFalse(workspace.isWorking)
+        workspace.confirmCopy(prompt, dontAskAgain: true)
         try await waitFor { !workspace.isWorking && workspace.right.isReady }
         XCTAssertNil(workspace.error)
         XCTAssertTrue(try XCTUnwrap(workspace.transferResult).detail.hasPrefix("Whisk  ·"))
@@ -226,8 +230,8 @@ final class QuickCopyTests: XCTestCase {
         XCTAssertEqual(workspace.right.items.count, 2)
         workspace.dismissTransferResult()
         workspace.left.selectAll()
-        XCTAssertEqual(workspace.selectionIntent, .preview)
-        workspace.preview(.update)
+        XCTAssertEqual(workspace.selectionSummary.intent, .preview)
+        workspace.preview()
         try await waitFor { !workspace.isWorking }
         XCTAssertEqual(workspace.review?.preview.changes, [])
         workspace.dismissReview()
@@ -235,8 +239,9 @@ final class QuickCopyTests: XCTestCase {
         workspace.left.open(back)
         try await waitFor { workspace.canPreview }
         workspace.right.selectAll()
-        XCTAssertEqual(workspace.selectionIntent, .copy)
+        XCTAssertEqual(workspace.selectionSummary.intent, .copy)
         workspace.copySelection()
+        XCTAssertNil(workspace.copyPrompt)
         try await waitFor { !workspace.isWorking && workspace.left.isReady }
         XCTAssertNil(workspace.error)
         XCTAssertTrue(try XCTUnwrap(workspace.transferResult).detail.hasPrefix("Whisk  ·"))

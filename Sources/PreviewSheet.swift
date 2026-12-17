@@ -21,6 +21,7 @@ struct PreviewSheet: View {
     let review: Review
     @State private var filter = PreviewFilter()
     @State private var results: (filter: PreviewFilter, changes: [FileChange])?
+    @State private var deleteExtras = false
     @State private var showSelection = false
     @FocusState private var searching: Bool
     @AccessibilityFocusState private var readingTitle: Bool
@@ -32,9 +33,10 @@ struct PreviewSheet: View {
         filter.isActive ? results?.changes ?? preview.changes : preview.changes
     }
     private var pending: Bool { filter.isActive && results?.filter != filter }
-    private var count: Int { preview.changes.count }
+    private var effective: SyncPreview { review.selected(deleteExtras: deleteExtras) }
+    private var count: Int { effective.changes.count }
     private var changeCount: String { count == 1 ? "1 change" : "\(count.formatted()) changes" }
-    private var destructive: Bool { preview.hasDestructiveChanges || plan.isUndo }
+    private var destructive: Bool { effective.hasDestructiveChanges || plan.isUndo }
 
     var body: some View {
         Group {
@@ -50,7 +52,7 @@ struct PreviewSheet: View {
                     footer
                 }
                 .frame(minWidth: 690, idealWidth: 844, maxWidth: .infinity,
-                       minHeight: 492, idealHeight: min(725, 406 + CGFloat(count) * 33), maxHeight: .infinity)
+                       minHeight: 530, idealHeight: min(725, 456 + CGFloat(preview.changes.count) * 33), maxHeight: .infinity)
             }
         }
         .foregroundStyle(Ink.text)
@@ -93,8 +95,8 @@ struct PreviewSheet: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            SheetIcon(symbol: plan.isUndo ? "arrow.uturn.backward" : plan.mode.icon,
-                      tone: plan.isUndo ? .neutral : plan.mode == .mirror ? .warning : .neutral, size: 42)
+            SheetIcon(symbol: plan.isUndo ? "arrow.uturn.backward" : "arrow.left.arrow.right",
+                      tone: destructive ? .warning : .neutral, size: 42)
             VStack(alignment: .leading, spacing: 5) {
                 Text(title)
                     .font(.system(size: 21, weight: .semibold))
@@ -121,19 +123,20 @@ struct PreviewSheet: View {
 
     private var title: String {
         if plan.isUndo { return "Undo Last Sync" }
-        if review.intent == .syncNow { return "Review required for \(plan.mode.rawValue)" }
-        return "\(plan.mode.rawValue) preview"
+        if review.intent == .syncNow { return "Review required" }
+        return "Sync preview"
     }
 
     private var applyScope: String {
-        count == 1 ? "One change will apply." : "All \(count.formatted()) changes will apply."
+        if count == 0 { return "No changes will apply." }
+        return count == 1 ? "One change will apply." : "All \(count.formatted()) changes will apply."
     }
 
     private var risk: String {
-        if preview.hasDestructiveChanges {
+        if effective.hasDestructiveChanges {
             var effects = [String]()
-            if preview.deletions > 0 {
-                effects.append(preview.deletions == 1 ? "1 deletion" : "\(preview.deletions.formatted()) deletions")
+            if effective.deletions > 0 {
+                effects.append(effective.deletions == 1 ? "1 deletion" : "\(effective.deletions.formatted()) deletions")
             }
             if preview.replacements > 0 {
                 effects.append(preview.replacements == 1 ? "1 type replacement" : "\(preview.replacements.formatted()) type replacements")
@@ -141,24 +144,27 @@ struct PreviewSheet: View {
             return "\(effects.joined(separator: " and ")) in \(plan.destination.folderName). These changes bypass the Trash."
         }
         if plan.isUndo { return "Restore saved items from the last verified sync." }
-        if plan.mode == .mirror { return "Matching files can be overwritten. No extra items will be deleted." }
-        return "Matching files can be overwritten. Other items stay in \(plan.destination.folderName)."
+        if count == 0 { return "No changes needed unless you delete extra items." }
+        return "Other items stay in \(plan.destination.folderName)."
     }
 
     private var summary: String {
         let heading = plan.isUndo ? title : "\(title). \(plan.direction.label)"
         let counts = FileChange.Kind.allCases.compactMap { kind in
-            preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
+            effective.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
         }
-        if counts.isEmpty { return "\(heading). No changes needed." }
+        if counts.isEmpty && review.extras == 0 { return "\(heading). No changes needed." }
         return "\(heading). \(plan.scope.label). \(preview.transferSummary). \(counts.joined(separator: ", ")). \(risk)"
     }
 
     private var actionTitle: String {
         if plan.isUndo { return "Undo Sync" }
-        let action = plan.mode == .mirror ? "Mirror" : "Apply"
-        if count == 1 { return preview.replacements == 1 ? "Replace Item" : "\(action) 1 Change" }
-        return "\(action) All \(count.formatted()) Changes"
+        if deleteExtras && review.extras > 0 {
+            let items = review.extras == 1 ? "1 item" : "\(review.extras.formatted()) items"
+            return count == review.extras ? "Delete \(items)" : "Sync & delete \(items)"
+        }
+        if preview.replacements > 0 { return count == 1 ? "Replace Item" : "Sync & Replace" }
+        return "Sync"
     }
 
     @ViewBuilder private var scope: some View {
@@ -233,10 +239,12 @@ struct PreviewSheet: View {
     private var filterBar: some View {
         HStack(spacing: 14) {
             Picker("Show changes", selection: $filter.kind) {
-                Text("All \(count)").tag(nil as FileChange.Kind?)
+                Text("All \(preview.changes.count)").tag(nil as FileChange.Kind?)
                 ForEach(FileChange.Kind.allCases, id: \.self) { kind in
                     if let total = preview.counts[kind] {
-                        Text("\(kind.rawValue) \(total)").tag(Optional(kind))
+                        let name = kind == .delete && review.extras > 0
+                            ? (review.extras == total ? "Extras" : "Removals") : kind.rawValue
+                        Text("\(name) \(total)").tag(Optional(kind))
                     }
                 }
             }
@@ -276,7 +284,8 @@ struct PreviewSheet: View {
         let visible = changes
         return List(visible.indices, id: \.self) { index in
             let change = visible[index]
-            ChangeRow(change: change, undo: plan.isUndo, alternate: !index.isMultiple(of: 2))
+            let keeping = change.kind == .delete && !effective.paths.removed.contains(change.name)
+            ChangeRow(change: change, keeping: keeping, undo: plan.isUndo, alternate: !index.isMultiple(of: 2))
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
@@ -285,6 +294,7 @@ struct PreviewSheet: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .padding(.horizontal, 24)
+        .controlFocus()
         .accessibilityIdentifier("review.changes")
         .accessibilityHidden(pending)
         .overlay {
@@ -299,12 +309,31 @@ struct PreviewSheet: View {
     }
 
     private var notice: some View {
-        let danger = preview.hasDestructiveChanges
+        VStack(alignment: .leading, spacing: 10) {
+            if review.extras > 0 {
+                let extras = review.extras == 1 ? "1 extra item" : "\(review.extras.formatted()) extra items"
+                Toggle("Delete \(extras) in \(plan.destination.folderName)", isOn: $deleteExtras)
+                    .toggleStyle(.checkbox).controlFocus()
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(deleteExtras ? Ink.danger : Ink.text)
+                    .lineLimit(1).truncationMode(.middle)
+                    .accessibilityIdentifier("review.deleteExtras")
+                    .accessibilityHint("Changes Keep rows to Delete within this scope only. \(risk)")
+            }
+            details
+        }
+        .padding(.horizontal, 26)
+        .padding(.vertical, 14)
+    }
+
+    private var details: some View {
+        let danger = effective.hasDestructiveChanges
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: danger ? "exclamationmark.triangle" : "info.circle")
-                .foregroundStyle(danger ? Ink.danger : Ink.link)
+                .foregroundStyle(danger ? Ink.danger : Ink.link).frame(width: 18)
             VStack(alignment: .leading, spacing: 5) {
                 Text(risk).fontWeight(.semibold).foregroundStyle(danger ? Ink.danger : Ink.text)
+                    .lineLimit(1).truncationMode(.middle).help(risk)
                     .accessibilityIdentifier("review.warning")
                 if plan.isUndo {
                     Text("Restore saved files and remove additions from that sync. Other paths stay in place.")
@@ -313,7 +342,8 @@ struct PreviewSheet: View {
                         Text("Replacing a folder removes its contents. Check each replacement before continuing.")
                     }
                     let scope = plan.scope == .folder ? "Includes hidden files." : "Includes hidden contents of selected folders."
-                    Text(scope + (danger ? " Matching files can be overwritten." : ""))
+                    Text(scope + " Matching files can be overwritten.")
+                        .lineLimit(2)
                 }
                 Text("Affected items are saved on this Mac first." + (plan.checksum ? " Files are compared by checksum." : " Files are compared by size and modification time."))
                     .help(workspace.recovery.root.path)
@@ -326,8 +356,6 @@ struct PreviewSheet: View {
         .font(.system(size: 13))
         .foregroundStyle(Ink.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 26)
-        .padding(.vertical, 16)
     }
 
     private var footer: some View {
@@ -345,21 +373,28 @@ struct PreviewSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(ActionStyle(.secondary))
                 .accessibilityIdentifier("review.cancel")
-            Button(actionTitle, role: destructive ? .destructive : nil) { workspace.apply(review) }
-                .buttonStyle(ActionStyle(destructive ? .destructive : .primary))
-                .accessibilityIdentifier("review.apply")
-                .accessibilityLabel("\(actionTitle). \(applyScope) \(risk)")
+            Button(role: destructive ? .destructive : nil) {
+                workspace.apply(review, deleteExtras: deleteExtras)
+            } label: {
+                Text(actionTitle).lineLimit(1).minimumScaleFactor(0.75).frame(width: 186)
+            }
+            .buttonStyle(ActionStyle(destructive ? .destructive : .primary))
+            .disabled(count == 0)
+            .accessibilityIdentifier("review.apply")
+            .accessibilityLabel("\(actionTitle). \(applyScope) \(risk)")
         }
     }
 }
 
 private struct ChangeRow: View {
     let change: FileChange
+    let keeping: Bool
     let undo: Bool
     let alternate: Bool
 
-    private var destructive: Bool { change.kind == .delete || change.kind == .replace }
+    private var destructive: Bool { !keeping && (change.kind == .delete || change.kind == .replace) }
     private var label: String {
+        if keeping { return "Keep" }
         if undo && change.kind == .delete { return "Remove" }
         if undo && (change.kind == .add || change.kind == .update) { return "Restore" }
         return change.kind.rawValue
@@ -367,8 +402,8 @@ private struct ChangeRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Label(label, systemImage: change.kind.symbol)
-                .fontWeight(.semibold).foregroundStyle(change.kind.tint)
+            Label(label, systemImage: keeping ? "minus.circle" : change.kind.symbol)
+                .fontWeight(.semibold).foregroundStyle(keeping ? Ink.secondary : change.kind.tint)
                 .frame(width: 115, alignment: .leading)
             FileIcon(fileName: change.isDirectory ? nil : change.name, size: 19)
             Text(change.displayPath)

@@ -137,6 +137,10 @@ struct SettingsSheet: View {
                     .accessibilityIdentifier("settings.viewSize")
                 }
                 Hairline()
+                option("Confirm before copying new items",
+                       "Show selected names before copying. Existing items still get a sync preview.",
+                       $workspace.confirmNewCopies, id: "confirmNewCopies")
+                Hairline()
                 option("Show hidden files", "⇧⌘. toggles both panes. Whole folders always include hidden items.",
                        $workspace.showHidden, id: "showHidden")
             }
@@ -164,7 +168,7 @@ struct SettingsSheet: View {
             heading("Transfers")
             card {
                 option("Accelerate additions over SSH",
-                       "Use parallel SFTP for eligible new files in Update. Turn off to use rsync for every file.",
+                       "Use parallel SFTP for eligible new files. Turn off to use rsync for every file.",
                        $workspace.parallelTransfers, id: "parallelTransfers")
                 Hairline()
                 option("Use Whisk on Thunderbolt",
@@ -230,15 +234,14 @@ struct SettingsSheet: View {
                 shortcut("Action", "Left / →", "Right / ←")
                     .fontWeight(.semibold)
                 Hairline()
-                shortcut("Preview Update", "⇧⌘S", "⌥⌘S")
-                shortcut("Preview Mirror", "⇧⌘F", "⌥⌘F")
+                shortcut("Preview Sync", "⇧⌘S", "⌥⌘S")
                 shortcut("Focus pane", "⌘1", "⌘2")
                 shortcut("Connect or disconnect SSH", "⇧⌘K", "⌥⌘K")
                 shortcut("Select all visible", "⇧⌘A", "⌥⌘A")
                 shortcut("Deselect all", "⇧⌘N", "⌥⌘N")
             }
             card {
-                shortcut("Quick sync", "", "⌥-click Preview")
+                shortcut("Quick sync", "", "⌥-click Sync")
                 shortcut("Smaller or larger view", "⌘−", "⌘+")
                 shortcut("Toggle a check", "", "Space")
                 shortcut("Open a folder or preview a file", "", "Return")

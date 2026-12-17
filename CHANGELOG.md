@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 · December 17, 2026
+
+### One button for Copy and Sync
+
+- Select new items to **Copy** them. The confirmation shows names and available file sizes without scanning inside folders. Choose **Don’t ask again for new items** to skip it. You can turn it back on in **Settings → General**.
+- When any selected name already exists, **Sync** opens a preview. Extra items stay by default. Check **Delete extra items** to remove them within the selected folders. The preview updates in place without rescanning or resizing.
+- Option-click to skip routine confirmation. Quick Sync keeps extras and can overwrite matching files. Replacing a folder with a file still requires approval, and you can review the contents that will be removed.
+- Enable **Settings → General → Show keyboard focus** for subtle outlines while navigating with the keyboard. They disappear when you use the mouse.
+
 ## 0.11.0 · December 17, 2026
 
 ### Copy what’s missing. Sync what exists.

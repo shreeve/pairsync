@@ -60,13 +60,13 @@ struct FolderPromptView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 17) {
                 HStack(spacing: 16) {
-                    SheetIcon(symbol: "folder", tone: plan.mode == .mirror ? .warning : .neutral)
+                    SheetIcon(symbol: "folder", tone: quick ? .warning : .neutral)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(quick ? "\(plan.mode.rawValue) the entire folder now?" : "Preview the entire folder?")
+                        Text(quick ? "Sync the entire folder now?" : "Preview the entire folder?")
                             .font(.system(size: 20, weight: .semibold))
                             .accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier("folder.title")
-                        Text("\(plan.mode.rawValue)  ·  \(plan.direction.label)")
+                        Text("Sync  ·  \(plan.direction.label)")
                             .foregroundStyle(Ink.secondary)
                     }
                 }
@@ -89,7 +89,7 @@ struct FolderPromptView: View {
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("folder.cancel")
                     .buttonStyle(ActionStyle(.secondary))
-                Button(quick ? "\(plan.mode.rawValue) Entire Folder" : "Preview Entire Folder") {
+                Button(quick ? "Sync Entire Folder" : "Preview Entire Folder") {
                     workspace.confirmFolder(prompt)
                 }
                 .buttonStyle(ActionStyle(quick ? .quick : .primary))
@@ -104,12 +104,7 @@ struct FolderPromptView: View {
 
     private var warning: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if plan.mode == .mirror {
-                Text("Mirror can overwrite files and delete extra items at the destination, bypassing the Trash.")
-                    .foregroundStyle(Ink.caution).fontWeight(.medium)
-            } else {
-                Text("Update can overwrite matching files. It keeps unrelated items at the destination.")
-            }
+            Text("Sync can overwrite matching files. Extra items stay unless you choose to delete them in the preview.")
             if quick {
                 Text("Overwrites can start immediately. You’ll still need to approve deletions and type replacements.")
                     .fontWeight(.semibold)
@@ -189,5 +184,85 @@ struct DeleteSheet: View {
         .frame(width: 544)
         .background(Ink.canvas)
         .onExitCommand(perform: workspace.dismissDeletion)
+    }
+}
+
+struct CopyPromptView: View {
+    @Environment(Workspace.self) private var workspace
+    let prompt: CopyPrompt
+    @State private var dontAskAgain = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                SheetIcon(symbol: "doc.on.doc", tone: .neutral, size: 44)
+                VStack(alignment: .leading, spacing: 5) {
+                    let count = prompt.items.count
+                    Text(count == 1 ? "Copy 1 new item?" : "Copy \(count.formatted()) new items?")
+                        .font(.system(size: 20, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("copy.title")
+                    Text("If an item already exists, you’ll review the changes first.")
+                        .foregroundStyle(Ink.secondary)
+                }
+                Spacer()
+            }
+            .padding(22)
+            .background(ChromeBar())
+            VStack(alignment: .leading, spacing: 6) {
+                path("From", prompt.plan.source)
+                path("To", prompt.plan.destination)
+            }
+            .padding(.horizontal, 24).padding(.vertical, 14)
+            Hairline()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(prompt.items) { item in
+                        HStack(spacing: 10) {
+                            FileIcon(fileName: item.isDirectory ? nil : item.name, size: 20)
+                            Text(item.name.displayPath).lineLimit(1).truncationMode(.middle)
+                                .help(item.name.displayPath)
+                            Spacer()
+                            Text(item.isDirectory ? "Folder" : item.size.formattedFileSize)
+                                .foregroundStyle(Ink.secondary)
+                        }
+                        .frame(height: 32)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .padding(.horizontal, 24)
+            }
+            .frame(height: CGFloat(min(prompt.items.count, 7)) * 32)
+            .padding(.vertical, 8)
+            .controlFocus()
+            SheetFooter {
+                Toggle("Don’t ask again for new items", isOn: $dontAskAgain)
+                    .toggleStyle(.checkbox).controlFocus()
+                    .accessibilityIdentifier("copy.dontAskAgain")
+                    .help("Turn confirmation back on in Settings → General.")
+                Spacer()
+                Button("Cancel", action: workspace.dismissCopyPrompt)
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(ActionStyle(.secondary))
+                    .accessibilityIdentifier("copy.cancel")
+                Button("Copy") { workspace.confirmCopy(prompt, dontAskAgain: dontAskAgain) }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(ActionStyle())
+                    .accessibilityIdentifier("copy.apply")
+            }
+        }
+        .frame(width: 576)
+        .foregroundStyle(Ink.text)
+        .background(Ink.canvas)
+    }
+
+    private func path(_ label: String, _ endpoint: SyncEndpoint) -> some View {
+        HStack {
+            Text(label).foregroundStyle(Ink.secondary).frame(width: 38, alignment: .leading)
+            Text(endpoint.label.displayPath).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                .help(endpoint.label.displayPath)
+                .accessibilityIdentifier("copy.\(label.lowercased())")
+            Spacer(minLength: 0)
+        }
     }
 }

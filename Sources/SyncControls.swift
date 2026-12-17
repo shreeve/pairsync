@@ -4,14 +4,10 @@ struct SyncControls: View {
     @Environment(Workspace.self) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var active
-    @State private var showingComparison = false
     @State private var optionDown = false
-    @State private var hoveredMode: SyncMode?
     let focus: WorkspaceFocusBinding
-    let onPreview: (SyncIntent) -> Void
 
     private var size: BrowserSize { workspace.browserSize }
-    private var mode: SyncMode { workspace.mode }
     private var direction: SyncDirection { workspace.direction }
     private var destination: FileBrowserViewModel { workspace.destination }
     private var shortLoad: Bool {
@@ -59,20 +55,30 @@ struct SyncControls: View {
         // Equal, independent side regions hold the direction switch on the
         // divider even when the destination or the Option label changes.
         let compact = width < 1100
-        let actionWidth: CGFloat = compact ? 180 : 193
+        let selection = workspace.selectionSummary
+        let new = selection.count - selection.existing
+        let copy = selection.intent == .copy
+        let quick = optionDown && workspace.canPreview
+        let counts = selection.count == 0 ? "Entire folder"
+            : [new > 0 ? "\(new.formatted()) new" : nil,
+               selection.existing > 0 ? "\(selection.existing.formatted()) existing" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
+        let detail = copy ? "Copy to \(destination.folderName)."
+            : quick ? "Matching files can be overwritten. Extras stay."
+            : "Review changes in \(destination.folderName)."
         return HStack(spacing: compact ? 12 : 20) {
-            HStack(spacing: 12) {
-                explanation
-                compare
+            VStack(alignment: .leading, spacing: 4) {
+                Text(counts).font(.system(size: size.points(13, 13, 14), weight: .semibold))
+                Text(detail).font(.system(size: size.points(12, 12, 13)))
+                    .foregroundStyle(quick && !copy ? Ink.caution : Ink.secondary)
+                    .lineLimit(1).truncationMode(.middle).help(detail)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityIdentifier("directionLabel")
+            .accessibilityLabel("\(direction.label). \(counts). \(detail)")
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: compact ? 9 : 14) {
-                modeButton(.mirror, compact: compact)
-                directionPicker
-                modeButton(.update, compact: compact)
-            }
-            .fixedSize()
+            directionPicker.fixedSize()
 
             HStack(spacing: compact ? 12 : 20) {
                 Text("⌥")
@@ -83,7 +89,7 @@ struct SyncControls: View {
                     .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(optionDown ? Ink.link : Ink.edge) }
                     .accessibilityLabel("Hold Option for quick sync")
                     .help(quickHint)
-                previewButton(width: actionWidth)
+                previewButton(intent: selection.intent, count: selection.count, quick: quick)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -96,30 +102,30 @@ struct SyncControls: View {
     }
 
     private var quickHint: String {
-        "Option-click to skip review. Matching files can be overwritten, even newer ones. Deletions and type replacements still need approval."
+        "Option-click to skip review. Matching files can be overwritten, even newer ones. Extras stay. Type replacements require approval."
     }
 
-    private func previewButton(width: CGFloat) -> some View {
-        let count = workspace.source.displayedSelection.count
-        let intent = workspace.selectionIntent
-        let quick = optionDown && workspace.canPreview && intent != .copy
-        let title = intent.actionTitle(count: count, mode: mode, option: quick)
-        let hint = intent == .copy ? "Copy to \(destination.folderName). Existing items require review."
-            : quick ? quickHint : "Preview \(mode.rawValue) \(direction.arrow) (\(direction.shortcut(for: mode)))\n\(quickHint)"
+    private func previewButton(intent: SyncIntent, count: Int, quick: Bool) -> some View {
+        let copy = intent == .copy
+        let title = intent.actionTitle(count: count, quick: quick || (copy && !workspace.confirmNewCopies))
+        let hint = copy ? "Copy to \(destination.folderName). Option-click skips confirmation. Existing items require review."
+            : "Preview Sync \(direction.arrow) (\(direction.shortcut))\n\(quickHint)"
+        func perform(quick: Bool) {
+            if copy { workspace.copySelection(skippingConfirmation: quick) }
+            else if quick { workspace.syncNow() }
+            else { workspace.preview() }
+        }
         return Button {
-            // Never let a stale modifier turn an ordinary sync into an overwrite.
-            if intent != .copy, let event = NSApp.currentEvent,
-               (event.type == .leftMouseDown || event.type == .leftMouseUp),
-               event.modifierFlags.contains(.option) {
-                onPreview(.syncNow)
-            } else {
-                onPreview(intent)
-            }
+            // A stale modifier must never turn a normal click into an overwrite.
+            let event = NSApp.currentEvent
+            let mouse = event?.type == .leftMouseDown || event?.type == .leftMouseUp
+            perform(quick: mouse && event?.modifierFlags.contains(.option) == true)
         } label: {
             Text(title)
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .contentTransition(.opacity)
-                .frame(width: width - 36)
+                .padding(.horizontal, 20)
+                .frame(width: 174)
                 .overlay(alignment: direction == .leftToRight ? .trailing : .leading) {
                     Image(systemName: direction.symbol).font(.system(size: 14))
                 }
@@ -127,9 +133,9 @@ struct SyncControls: View {
         .buttonStyle(ActionStyle(quick ? .quick : .primary, height: size.buttonHeight, preserveColorWhileLoading: shortLoad))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.1), value: optionDown)
         .accessibilityIdentifier("sync.preview")
-        .accessibilityLabel("\(title). \(direction.label). \(mode.subtitle).")
+        .accessibilityLabel("\(title). \(direction.label).")
         .accessibilityHint(hint)
-        .accessibilityAction(named: "\(mode.rawValue) Now") { onPreview(intent == .copy ? .copy : .syncNow) }
+        .accessibilityAction(named: copy ? "Copy Now" : "Sync Now") { perform(quick: true) }
         .help(hint)
         .focused(focus, equals: .action)
         .disabled(!workspace.canPreview)
@@ -176,121 +182,5 @@ struct SyncControls: View {
         .environment(\.layoutDirection, .leftToRight)
         .accessibilityIdentifier("direction")
         .help("\(workspace.source.displayedEndpoint.label.displayPath) → \(destination.displayedEndpoint.label.displayPath)")
-    }
-
-    private func modeButton(_ choice: SyncMode, compact: Bool) -> some View {
-        let selected = choice == mode
-        let hovering = hoveredMode == choice && !workspace.locked
-        return Button { workspace.chooseMode(choice) } label: {
-            HStack(spacing: 9) {
-                Image(systemName: choice.icon).font(.system(size: size.points(15, 16, 17), weight: .semibold))
-                Text(choice.rawValue).font(.system(size: size.points(13, 13, 14), weight: .semibold))
-            }
-            .lineLimit(1)
-            .frame(width: compact ? 104 : 152, height: size.buttonHeight)
-            .foregroundStyle(selected ? choice.tint : hovering ? Ink.link : Ink.secondary)
-            .background {
-                if selected {
-                    Capsule(style: .circular).fill(choice == .mirror ? Ink.warningFill : Ink.selection)
-                        .overlay { Capsule(style: .circular).strokeBorder(choice.tint.opacity(0.38)) }
-                } else {
-                    Capsule(style: .circular).fill(.clear).raisedCapsule()
-                        .overlay {
-                            if hovering { Capsule(style: .circular).strokeBorder(Ink.link) }
-                        }
-                }
-            }
-            .contentShape(Capsule(style: .circular))
-        }
-        .buttonStyle(.plain)
-        .onHover { over in
-            if over { hoveredMode = choice } else if hoveredMode == choice { hoveredMode = nil }
-        }
-        .accessibilityLabel("\(choice.rawValue). \(direction.label). \(choice.subtitle).")
-        .accessibilityIdentifier("preview.\(choice.rawValue)")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(choice.description + " Select this mode, then choose Preview.")
-        .focused(focus, equals: .preview(choice))
-        .overlay { FocusOutline(active: focus.wrappedValue == .preview(choice), radius: size.buttonHeight / 2 + 3) }
-        .help(choice.description)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: mode)
-    }
-
-    private var compare: some View {
-        Button { showingComparison.toggle() } label: {
-            Image(systemName: "questionmark.circle").font(.system(size: 20))
-        }
-        .buttonStyle(ToolStyle(height: 26))
-        .keyboardShortcut(showingComparison ? .cancelAction : nil)
-        .accessibilityLabel("Compare Mirror and Update")
-        .accessibilityIdentifier("sync.compare")
-        .help("Compare Mirror and Update")
-        .popover(isPresented: $showingComparison, arrowEdge: .top) { SyncModeComparison() }
-    }
-
-    private var explanation: some View {
-        let overriding = optionDown && !workspace.source.displayedSelection.isEmpty && workspace.selectionIntent == .preview
-        let description = overriding ? "Matching files can be overwritten."
-            : mode == .mirror ? "Remove extra items in mirrored folders."
-            : "Add and update files in \(destination.folderName)."
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(overriding ? "Quick Sync" : mode.subtitle)
-                .font(.system(size: size.points(13, 13, 14), weight: .semibold))
-                .foregroundStyle(overriding || mode == .mirror ? Ink.caution : Ink.text)
-            Text(description)
-                .font(.system(size: size.points(12, 12, 13)))
-                .foregroundStyle(Ink.secondary)
-                .lineLimit(size == .small ? 1 : 2).truncationMode(.middle)
-                .help(description)
-        }
-        .frame(maxWidth: 253, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityIdentifier("directionLabel")
-        .accessibilityLabel("\(direction.label). \(mode.subtitle). \(description)")
-        .contentTransition(.opacity)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: mode)
-    }
-}
-
-struct SyncModeComparison: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack(alignment: .top, spacing: 20) {
-                ForEach(SyncMode.allCases, id: \.self) { mode in
-                    if mode == .update { Ink.line.frame(width: 1, height: 105) }
-                    VStack(alignment: .leading, spacing: 7) {
-                        Label {
-                            Text(mode.rawValue)
-                        } icon: {
-                            Image(systemName: mode.icon).foregroundStyle(mode.tint)
-                        }
-                        .font(.system(size: 16, weight: .semibold))
-                        Text(mode.subtitle).fontWeight(.semibold).foregroundStyle(mode.tint)
-                        Text(mode.description)
-                            .foregroundStyle(Ink.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("compare.\(mode.rawValue)")
-                }
-            }
-            Hairline()
-            Label {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Both can overwrite matching files, even newer ones.").fontWeight(.semibold)
-                    Text("Review the full change list before applying a sync.").foregroundStyle(Ink.secondary)
-                }
-            } icon: {
-                Image(systemName: "info.circle").foregroundStyle(Ink.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("compare.warning")
-        }
-        .font(.system(size: 13))
-        .foregroundStyle(Ink.text)
-        .padding(22)
-        .frame(width: 564)
-        .background(Ink.canvas)
     }
 }

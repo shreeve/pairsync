@@ -69,7 +69,5 @@ struct WindowHeader: View {
 extension SyncDirection {
     var symbol: String { self == .leftToRight ? "arrow.right" : "arrow.left" }
 
-    func shortcut(for mode: SyncMode) -> String {
-        (self == .leftToRight ? "⇧⌘" : "⌥⌘") + (mode == .mirror ? "F" : "S")
-    }
+    var shortcut: String { self == .leftToRight ? "⇧⌘S" : "⌥⌘S" }
 }

@@ -104,9 +104,9 @@ struct RecoveryStore: Sendable {
         }
     }
 
-    func preview(_ plan: SyncPlan) async throws -> SyncPreview {
+    func preview(_ plan: SyncPlan, optionalDeletions: Bool = false) async throws -> SyncPreview {
         try checkPlacement(plan)
-        return try await plan.preview()
+        return try await plan.preview(optionalDeletions: optionalDeletions)
     }
 
     /// Do not create a backup inside either tree being synchronized. An exact

@@ -86,18 +86,9 @@ final class ViewTests: XCTestCase {
         }
     }
 
-    func testSyncButtonsIdentifyWhichModeDeletesExtras() throws {
-        let mirror = try XCTUnwrap(SyncMode.allCases.first { $0.rsyncFlags.contains("--delete") })
-        let update = try XCTUnwrap(SyncMode.allCases.first { !$0.rsyncFlags.contains("--delete") })
-        XCTAssertEqual(mirror.rawValue, "Mirror")
-        XCTAssertEqual(mirror.icon, "equal")
-        XCTAssertEqual(mirror.subtitle, "Deletes extras")
-        XCTAssertEqual(update.rawValue, "Update")
-        XCTAssertEqual(update.icon, "plus")
-        XCTAssertEqual(update.subtitle, "Keeps extras")
-        for mode in [mirror, update] {
-            XCTAssertNotNil(NSImage(systemSymbolName: mode.icon, accessibilityDescription: nil))
-        }
+    func testOnlyMirroringCanDeleteExtras() {
+        XCTAssertTrue(SyncMode.mirror.rsyncFlags.contains("--delete"))
+        XCTAssertFalse(SyncMode.update.rsyncFlags.contains("--delete"))
     }
 
     func testDirectionPickerAndConnectionEditor() async throws {
@@ -152,8 +143,8 @@ final class ViewTests: XCTestCase {
         let ws = try await fixtures()
         defer { ws.stop() }
         let size = NSSize(width: 1224, height: 760)
-        for mode in SyncMode.allCases {
-            ws.chooseMode(mode)
+        for direction in SyncDirection.allCases {
+            ws.chooseDirection(direction)
             for quick in [false, true] {
                 try await withView(ContentView().environment(ws), size: size) { view in
                     // Deliver genuine AppKit events to our own invisible window.
@@ -180,7 +171,8 @@ final class ViewTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(80))
                     let prompt = try XCTUnwrap(ws.folderPrompt)
                     XCTAssertEqual(prompt.intent, quick ? .syncNow : .preview)
-                    XCTAssertEqual(prompt.plan.mode, mode)
+                    XCTAssertEqual(prompt.plan.direction, direction)
+                    XCTAssertEqual(prompt.plan.mode, quick ? .update : .mirror)
                     XCTAssertNil(ws.review)
                     XCTAssertFalse(ws.isWorking)
                     ws.dismissFolderPrompt()
@@ -194,9 +186,10 @@ final class ViewTests: XCTestCase {
         let ws = try await fixtures()
         defer { ws.stop() }
         ws.left.selectAll()
-        ws.preview(.mirror)
+        ws.preview()
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
+        XCTAssertEqual(review.extras, 0, "Replacement children must not become optional extras")
         let content = PreviewSheet(review: review).environment(ws)
         try await withView(content, size: NSSize(width: 730, height: 594)) { view in
             let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
@@ -221,7 +214,7 @@ final class ViewTests: XCTestCase {
         let item = try XCTUnwrap(ws.left.items.first { $0.name == "notes" })
         try FileManager.default.copyItem(atPath: item.path, toPath: ws.right.path + "/notes")
         ws.left.toggle(item)
-        ws.preview(.update)
+        ws.preview()
         try await waitFor { !ws.isWorking }
         let review = try XCTUnwrap(ws.review, ws.error ?? "")
         XCTAssertTrue(review.preview.changes.isEmpty)
@@ -240,7 +233,7 @@ final class ViewTests: XCTestCase {
         let ws = try await fixtures()
         defer { ws.stop() }
         ws.left.selectAll()
-        ws.preview(.mirror)
+        ws.preview()
         try await waitFor { !ws.isWorking }
         ws.apply(try XCTUnwrap(ws.review))
         try await waitFor { !ws.isWorking && ws.right.isReady }

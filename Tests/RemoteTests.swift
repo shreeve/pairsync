@@ -652,6 +652,29 @@ final class RemoteTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/back/sub dir/café's.txt"))
     }
 
+    func testKeepExtrasUsesReviewedStampsAcrossSSHAndPreservesRequiredReplacement() async throws {
+        let host = try await connect()
+        for push in [true, false] {
+            let root = try temporaryDirectory()
+            try createFolder(root + "/src/photos")
+            try createFolder(root + "/dst/photos/conflict")
+            try write(root + "/src/photos/conflict", "incoming")
+            try write(root + "/dst/photos/conflict/old")
+            for i in 1...40 { try write(root + "/dst/photos/extra-\(i)") }
+            let source = SyncEndpoint(host: push ? nil : host, dir: root + "/src")
+            let destination = SyncEndpoint(host: push ? host : nil, dir: root + "/dst")
+            let plan = try SyncPlan(from: source, to: destination, mode: .mirror, scope: .selection(["photos"]))
+            let full = try await plan.preview()
+            let kept = try await full.keepingExtras()
+            XCTAssertEqual(full.deletions, 41)
+            XCTAssertEqual(kept.paths.removed, ["photos/conflict/old"])
+            XCTAssertEqual(kept.replacements, 1)
+            try await apply(kept)
+            XCTAssertEqual(try String(contentsOfFile: destination.dir + "/photos/conflict", encoding: .utf8), "incoming")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.dir + "/photos").count, 41)
+        }
+    }
+
     func testRemoteMirrorOnlyAppliesReviewedNamesWithBothServers() async throws {
         var host = try await connect()
         for binary in [host.rsync, .system] {

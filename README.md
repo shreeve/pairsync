@@ -54,32 +54,29 @@ When you open a folder, the previous list stays visible until the new one is rea
 ## Choose what to copy
 
 1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder. Double-click a file to inspect it with **Quick Look**.
-2. Set **→** or **←** between **Mirror** and **Update**. Check the **Source** and **Destination** labels and the arrow on the action button. Only selections on the source side determine what gets copied.
+2. Set **→** or **←** at the bottom of the window. Check the **Source** and **Destination** labels and the arrow on the action button. Only selections on the source side determine what gets copied.
 3. Click to check or uncheck an item. **Shift-click** selects a range. **⌘-click** toggles another item and **⇧⌘-click** adds a separate range. **All** selects visible entries. A checked folder includes its hidden contents.
-4. Choose **Mirror** or **Update**. Click **?** to compare them. The button shows **Copy** or **Sync** and the number of selected items. Use the Sync menu to preview any selection. With nothing checked, PairSync asks before previewing the entire folder, including hidden items. **Cancel** is the default.
+4. Click **Copy** for new items or **Sync** when any name already exists at the destination. The button changes automatically. With nothing checked, PairSync asks before using the entire folder, including hidden items. **Cancel** is the default.
 5. After a verified sync, PairSync clears the source checks. To keep them, enable **Settings → Sync → Keep source items selected after a successful sync**. A cancelled or partial sync leaves them in place.
 
-| Button | Subtitle | What happens at the destination |
-| --- | --- | --- |
-| **= Mirror** | Deletes extras | Makes the destination match the source within the chosen scope. Removes extra items in mirrored folders, including hidden ones. Unselected top-level siblings stay in place. |
-| **+ Update** | Keeps extras | Copies new and changed files while keeping unrelated items. |
-
-**Both modes can overwrite files and replace objects of a different type.** A selected file can replace a folder with the same name. Sync operations bypass the Trash. PairSync saves affected destination items before making changes. Keep a separate backup of anything irreplaceable.
-
-### Copy what’s missing. Sync what exists.
+### Copy and Sync
 
 | Selected names at the destination | Click | Option-click |
 |---|---|---|
-| All missing | **Copy N items** starts copying | Same |
-| Any matching name | **Sync N items** opens the preview | **Copy N items** starts Quick Sync |
+| All missing | **Copy** confirms the selected items | Copy without the confirmation |
+| Any matching name | **Sync** previews all changes | Quick Sync keeps extras and skips routine review |
 
-The count includes every selected top-level item. PairSync uses the current listings, including hidden destination items, for the label. It checks again before copying. A normal **Copy** click authorizes additions only. If the listing was stale, existing items require review.
+The Copy confirmation shows the selected names and available file sizes from the current listing. It opens without scanning inside folders. Check **Don’t ask again for new items** and confirm Copy to skip this step on future copies. To bring it back, enable **Settings → General → Confirm before copying new items**. Cancelling leaves the preference unchanged.
 
-**Quick Sync can overwrite matching files, including newer ones.** Deletions and type replacements still require approval. Menu commands and keyboard shortcuts always preview. With no selection, PairSync asks before using the entire folder.
+PairSync counts selected top-level items and checks names against the destination listing, including hidden entries. A Copy authorizes additions only. If an item appears at the destination, PairSync requires review or stops. Use the Sync menu or keyboard shortcuts for a full preview of any selection.
+
+**Quick Sync can overwrite matching files, including newer ones.** Type replacements require approval. A selected file can replace a folder and its contents. Sync operations bypass the Trash. PairSync saves affected destination items first. Keep a separate backup of anything irreplaceable.
 
 ## Review the preview
 
-In the example above, **Mirror** would remove two files from `Archive/Artwork`. The unselected `Drafts` folder in Archive stays untouched. To keep both artwork files, cancel and preview **Update** instead.
+Extra items are kept by default. When the preview finds extras, check **Delete extra items** to remove them. The rows change from **Keep** to **Delete** and the confirmation shows the deletion count. Toggling the checkbox reuses the same comparison. Each new review starts unchecked.
+
+For example, selecting **Artwork** can offer to remove two extra files inside `Archive/Artwork`. The unselected `Drafts` folder in Archive stays untouched.
 
 <p align="center">
   <picture>
@@ -89,10 +86,10 @@ In the example above, **Mirror** would remove two files from `Archive/Artwork`. 
 </p>
 
 - **Transfer** shows the combined size of the files rsync expects to write, including those inside folders. The example has nine changes but only five files to write, totaling 6.5 MB. Deletions, unchanged files, metadata and recovery copies are excluded.
-- The list puts **Delete** and **Replace** first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
+- The list puts extras and type replacements first. **Update** changes an existing item, **Add** creates an entry, and **Metadata** changes attributes such as permissions or modification time. A folder may have both a metadata change and edits to its contents.
 - Click the selection count to review the source names. Search and category filters only change the view. Confirming applies the entire preview.
 - By default, rsync compares regular files by size and modification time. Enable **Settings → Sync → Compare file contents by checksum** when two different versions might have the same size and timestamp. This reads more data on both machines.
-- Confirming skips a second full preview. PairSync saves recovery files, checks folder identities and metadata for affected entries, and limits the transfer to reviewed paths and their parent folders. Changes to those entries can require a fresh preview. Unlisted files stay out of the transfer, including Mirror deletions.
+- Confirming skips a second full preview. PairSync saves recovery files, checks folder identities and metadata for affected entries, and limits the transfer to reviewed paths and their parent folders. Changes to those entries can require a fresh preview. Unlisted files stay out of the transfer, even when deleting extras.
 - PairSync rejects overlapping folder trees on this Mac, including recognized SSH connections back to this Mac. Distinct hosts can still expose the same shared storage. Check those paths yourself.
 - A preview is a snapshot. Avoid other writers during sync. Cancellation, permission errors or a lost connection can leave partial changes and temporary files. Inspect **Show Log** and preview again. The live log retains up to 10,000 lines and reports omissions. Preview details are kept separately.
 
@@ -104,9 +101,9 @@ PairSync checks the selected names first. With Whisk enabled on a verified cable
 
 - **Whisk** can send thousands of new files and folders in one encrypted stream. Enable both **Settings → Sync → Accelerate additions over SSH** and **Use Whisk on Thunderbolt**. The second option is off by default. Install [Whisk 0.2.0](https://github.com/shreeve/whisk/releases/tag/v0.2.0) in Applications with `brew install --cask shreeve/tap/whisk`. Whisk uses the verified Thunderbolt login for setup and may install its helper at `~/.local/bin/whisk` on the peer.
 - **SFTP** can use up to four channels for eligible new files of at least 256 MiB when Whisk is unavailable or disabled.
-- **rsync** handles changes to existing files, so it can reuse matching blocks. It also handles local copies, reviewed Mirror operations, Undo, and replacements. Turn off **Accelerate additions over SSH** to use rsync alone.
+- **rsync** handles changes to existing files, so it can reuse matching blocks. It also handles local copies, reviewed deletions, Undo, and replacements. Turn off **Accelerate additions over SSH** to use rsync alone.
 
-For a reviewed Update, PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](Docs/whisk-benchmark.md) for measured times.
+For a reviewed sync that keeps extras, PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](Docs/whisk-benchmark.md) for measured times.
 
 Acceleration requires rsync 3, compatible system Ruby, and a destination on the same volume as private temporary storage. Reviewed batches also require a source that supports APFS clones into temporary storage. The direct path for missing items skips the source clone. Unsupported entries such as sparse files or links leaving a new folder can send the job back to rsync. PairSync also uses rsync for individual files that compress well.
 
@@ -164,8 +161,7 @@ Right-click an item to select or remove it. **Move to Trash** applies to individ
 
 | Action | Left → right | Right → left |
 | --- | --- | --- |
-| Preview Mirror | ⇧⌘F | ⌥⌘F |
-| Preview Update | ⇧⌘S | ⌥⌘S |
+| Preview Sync | ⇧⌘S | ⌥⌘S |
 
 | Browsing | Left pane | Right pane |
 | --- | --- | --- |

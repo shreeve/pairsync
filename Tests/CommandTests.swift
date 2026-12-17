@@ -105,7 +105,7 @@ final class CommandTests: XCTestCase {
     func testCancellationStopsTheChildAndWaitsForExit() async throws {
         let root = try temporaryDirectory()
         let pidFile = root + "/pid"
-        let command = Command("/bin/sh", ["-c", #"echo $$ > "$1"; exec /bin/sleep 15"#, "sh", pidFile])
+        let command = Command("/bin/sh", ["-c", #"echo $$ > "$1.tmp" && /bin/mv "$1.tmp" "$1" && exec /bin/sleep 15"#, "sh", pidFile])
         let task = Task { try await command.run() }
         defer { task.cancel() }
         try await waitFor { FileManager.default.fileExists(atPath: pidFile) }
@@ -205,7 +205,7 @@ final class CommandTests: XCTestCase {
 
     func testCancellationEscalatesWhenChildIgnoresTermination() async throws {
         let root = try temporaryDirectory()
-        let script = #"trap '' TERM; echo $$ > "$1"; exec /bin/sleep 15"#
+        let script = #"trap '' TERM; echo $$ > "$1.tmp" && /bin/mv "$1.tmp" "$1" && exec /bin/sleep 15"#
         let command = Command("/bin/sh", ["-c", script, "sh", root + "/pid"])
         let task = Task { try await command.run() }
         defer { task.cancel() }

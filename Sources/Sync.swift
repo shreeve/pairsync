@@ -135,11 +135,19 @@ final class ProgressDisplay {
 enum SyncIntent {
     case preview, copy, syncNow
 
-    func actionTitle(count: Int, mode: SyncMode, option: Bool) -> String {
-        if count == 0 { return option ? "\(mode.rawValue) Now" : "Preview \(mode.rawValue)" }
+    func actionTitle(count: Int, quick: Bool) -> String {
+        if count == 0 { return quick ? "Sync Folder Now…" : "Sync Folder…" }
         let items = count == 1 ? "1 item" : "\(count.formatted()) items"
-        return (self == .copy || option ? "Copy " : "Sync ") + items
+        return (self == .copy ? "Copy " : "Sync ") + items + (quick ? "" : "…")
     }
+}
+
+struct CopyPrompt: Identifiable {
+    let id = UUID()
+    let plan: SyncPlan
+    let items: [FileItem]
+    let leftRevision: UUID
+    let rightRevision: UUID
 }
 
 /// Keep a compact receipt, never the full change list or the recovery lock.
@@ -161,6 +169,13 @@ struct TransferResult {
 struct Review: Identifiable {
     let id = UUID()
     let preview: SyncPreview
+    let keepingExtras: SyncPreview
+    var extras: Int { preview.deletions - keepingExtras.deletions }
+
+    func selected(deleteExtras: Bool) -> SyncPreview {
+        deleteExtras ? preview : keepingExtras
+    }
+
     let undo: RecoveryPoint?
     let leftRevision: UUID
     let rightRevision: UUID
@@ -202,7 +217,7 @@ final class Workspace {
     private(set) var started = Date()
     private(set) var status = "Ready"
     private(set) var direction = SyncDirection.leftToRight
-    private(set) var mode = SyncMode.update
+    private(set) var copyPrompt: CopyPrompt?
     var error: String?
     var showingSettings = false
 
@@ -218,6 +233,9 @@ final class Workspace {
     }
     var checksum: Bool {
         didSet { defaults.set(checksum, forKey: "checksum") }
+    }
+    var confirmNewCopies: Bool {
+        didSet { defaults.set(confirmNewCopies, forKey: "confirmNewCopies") }
     }
     var keepSelection: Bool {
         didSet { defaults.set(keepSelection, forKey: "keepSelection") }
@@ -249,6 +267,7 @@ final class Workspace {
         let showHidden = defaults.bool(forKey: "showHidden")
         self.showHidden = showHidden
         checksum = defaults.bool(forKey: "checksum")
+        confirmNewCopies = defaults.object(forKey: "confirmNewCopies") as? Bool ?? true
         keepSelection = defaults.bool(forKey: "keepSelection")
         useWhisk = defaults.bool(forKey: "useWhisk")
         parallelTransfers = defaults.object(forKey: "parallelTransfers") as? Bool ?? true
@@ -260,7 +279,7 @@ final class Workspace {
     var isWorking: Bool { activity != .idle }
     var locked: Bool {
         isWorking || updates.installing || left.editingConnection || right.editingConnection ||
-            folderPrompt != nil || filePreview != nil || review != nil ||
+            copyPrompt != nil || folderPrompt != nil || filePreview != nil || review != nil ||
             deletion != nil || showingSettings || error != nil
     }
     var canPreview: Bool { !locked && left.isReady && right.isReady }
@@ -282,50 +301,58 @@ final class Workspace {
         direction = value
     }
 
-    func chooseMode(_ value: SyncMode) {
-        guard !locked else { return }
-        result = nil
-        mode = value
+    func preview(direction requested: SyncDirection? = nil) {
+        start(direction: requested, intent: .preview)
     }
 
-    func preview(_ mode: SyncMode, direction requested: SyncDirection? = nil) {
-        start(mode, direction: requested, intent: .preview)
-    }
-
-    // The visible label is a hint. Always recheck the filesystem at click time.
-    var selectionIntent: SyncIntent {
+    // The label and Copy confirmation use only the listings already on screen.
+    // The transfer still checks the actual destination before writing anything.
+    var selectionSummary: (intent: SyncIntent, count: Int, existing: Int) {
         let selection = source.displayedSelection
-        guard !selection.isEmpty else { return .preview }
-        let fold = { (name: String) in name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX")) }
-        let existing = Set(destination.displayedItems.lazy.map { fold($0.name) })
-        let selected = source.displayedItems.filter { selection.contains($0.id) }
-        guard selected.count == selection.count, selected.allSatisfy({ !existing.contains(fold($0.name)) })
-        else { return .preview }
-        return .copy
+        guard !selection.isEmpty else { return (.preview, 0, 0) }
+        let existing = destination.existingCount(for: selection)
+        return (existing == 0 ? .copy : .preview, selection.count, existing)
     }
 
-    func copySelection() {
+    func copySelection(skippingConfirmation: Bool = false) {
         guard !source.selection.isEmpty else { return }
-        start(mode, direction: nil, intent: .copy)
+        start(direction: nil, intent: .copy, skippingConfirmation: skippingConfirmation)
+    }
+
+    func dismissCopyPrompt() { copyPrompt = nil }
+
+    func confirmCopy(_ prompt: CopyPrompt, dontAskAgain: Bool) {
+        guard copyPrompt?.id == prompt.id else { return }
+        copyPrompt = nil
+        guard canPreview, prompt.leftRevision == left.revision, prompt.rightRevision == right.revision,
+              prompt.plan.checksum == checksum, prompt.plan.sparseFiles == sparseFiles,
+              (try? source.scope()) == prompt.plan.scope else {
+            error = "The folders or settings changed. Review the copy again."
+            return
+        }
+        if dontAskAgain { confirmNewCopies = false }
+        prepareReview(prompt.plan, intent: .copy)
     }
 
     func syncNow() {
-        start(mode, direction: nil, intent: .syncNow)
+        start(direction: nil, intent: .syncNow)
     }
 
-    private func start(_ mode: SyncMode, direction requested: SyncDirection?, intent: SyncIntent) {
+    private func start(direction requested: SyncDirection?, intent: SyncIntent, skippingConfirmation: Bool = false) {
         guard canPreview else { return }
         result = nil
-        self.mode = mode
         if let requested { direction = requested }
         do {
-            // A missing selection is only a proposal, including after a
-            // refresh or automatic clear. Both shortcuts and buttons come here.
-            let scope = source.selection.isEmpty ? SyncScope.folder : try source.scope()
+            let items = source.selection.isEmpty ? [] : try source.checkedItems()
+            let scope: SyncScope = items.isEmpty ? .folder : .selection(items.map(\.name))
+            // Discover extras only for a review. A quick sync never opts into deletion.
+            let mode: SyncMode = intent == .preview && !(scope == .folder && destination.path == "/") ? .mirror : .update
             let plan = try SyncPlan(from: source.endpoint, to: destination.endpoint, mode: mode,
                                     scope: scope, direction: direction, checksum: checksum, sparseFiles: sparseFiles)
             if scope == .folder {
                 folderPrompt = FolderPrompt(plan: plan, leftRevision: left.revision, rightRevision: right.revision, intent: intent)
+            } else if intent == .copy && confirmNewCopies && !skippingConfirmation {
+                copyPrompt = CopyPrompt(plan: plan, items: items, leftRevision: left.revision, rightRevision: right.revision)
             } else {
                 prepareReview(plan, intent: intent)
             }
@@ -356,10 +383,11 @@ final class Workspace {
                try await self.copyMissing(plan, copyOnly: intent == .copy, leftID: leftID, rightID: rightID) {
                 return
             }
-            let preview = try await self.recovery.preview(plan)
+            let preview = try await self.recovery.preview(plan, optionalDeletions: intent == .preview)
+            let keeping = try await preview.keepingExtras()
             try Task.checkCancellation()
             try self.requireCurrent(leftID, rightID)
-            let request = Review(preview: preview, undo: nil, leftRevision: leftID, rightRevision: rightID,
+            let request = Review(preview: preview, keepingExtras: keeping, undo: nil, leftRevision: leftID, rightRevision: rightID,
                                  intent: intent)
             // The Copy button never authorizes an update, even on a stale listing.
             var additionsOnly = false
@@ -380,9 +408,10 @@ final class Workspace {
             self.review = request
             self.status = intent == .syncNow ? "Review required • No changes made" : "Preview complete • No changes made"
             let summary = FileChange.Kind.allCases.compactMap { kind in
-                preview.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
+                keeping.counts[kind].map { "\(kind.rawValue) \($0.formatted())" }
             }
-            self.log.append(([self.status] + summary + [preview.transferSummary]).joined(separator: " • "))
+            let optional = request.extras > 0 ? ["\(request.extras.formatted()) optional deletions"] : []
+            self.log.append(([self.status] + summary + optional + [preview.transferSummary]).joined(separator: " • "))
         }
     }
 
@@ -454,7 +483,7 @@ final class Workspace {
             let (point, preview) = try await self.recovery.undoPreview(using: connections, sparseFiles: self.sparseFiles)
             try Task.checkCancellation()
             try self.requireCurrent(leftID, rightID, undo: true)
-            self.review = Review(preview: preview, undo: point, leftRevision: leftID, rightRevision: rightID)
+            self.review = Review(preview: preview, keepingExtras: preview, undo: point, leftRevision: leftID, rightRevision: rightID)
             self.status = "Undo preview • No changes made"
             self.log.append("Undo preview • \(preview.plan.destination.label.displayPath)")
         }
@@ -470,14 +499,16 @@ final class Workspace {
 
     func dismissReview() { review = nil }
 
-    func apply(_ approved: Review) {
-        guard !isWorking, review?.id == approved.id, !approved.preview.changes.isEmpty else { return }
+    func apply(_ approved: Review, deleteExtras: Bool = false) {
+        guard !isWorking, let current = review, current.id == approved.id,
+              !current.selected(deleteExtras: deleteExtras).changes.isEmpty else { return }
         review = nil
-        launch(.saving) { try await self.transfer(approved) }
+        launch(.saving) { try await self.transfer(current, deleteExtras: deleteExtras) }
     }
 
-    private func transfer(_ approved: Review) async throws {
-        let preview = approved.preview, target = preview.plan.destination
+    private func transfer(_ approved: Review, deleteExtras: Bool = false) async throws {
+        let preview = approved.selected(deleteExtras: deleteExtras)
+        let target = preview.plan.destination
         let undo = approved.undo
         transferTarget = target
         defer { self.hasUndo = self.recovery.hasLatest }

@@ -2,7 +2,7 @@ import Accessibility
 import SwiftUI
 
 enum WorkspaceFocus: Hashable {
-    case files(Side), address(Side), preview(SyncMode), action, undo, settings
+    case files(Side), address(Side), action, undo, settings
 }
 
 typealias WorkspaceFocusBinding = FocusState<WorkspaceFocus?>.Binding
@@ -37,14 +37,7 @@ struct ContentView: View {
             } else if let result = workspace.transferResult {
                 TransferResultBar(result: result, focus: $focus)
             } else {
-                SyncControls(focus: $focus) { intent in
-                    switch intent {
-                    case .preview: workspace.preview(workspace.mode)
-                    case .copy: workspace.copySelection()
-                    case .syncNow: workspace.syncNow()
-                    }
-                    if workspace.folderPrompt != nil || workspace.isWorking { returnFocus = .action }
-                }
+                SyncControls(focus: $focus)
             }
             statusBar
             if workspace.log.isVisible {
@@ -58,17 +51,28 @@ struct ContentView: View {
         .frame(minWidth: 920, minHeight: 520)
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.paneFocus, $focus)
+        .onChange(of: workspace.copyPrompt?.id) {
+            if workspace.copyPrompt != nil { returnFocus = .action }
+        }
         .onChange(of: workspace.folderPrompt?.id) {
-            if let prompt = workspace.folderPrompt, returnFocus != .action {
-                returnFocus = .preview(prompt.plan.mode)
+            if workspace.folderPrompt != nil { returnFocus = .action }
+        }
+        // Keep the former Mirror shortcuts as aliases for the same safe review.
+        .onKeyPress(keys: ["f", "F"]) { press in
+            guard workspace.canPreview else { return .ignored }
+            switch press.modifiers {
+            case [.command, .shift]: workspace.preview(direction: .leftToRight)
+            case [.command, .option]: workspace.preview(direction: .rightToLeft)
+            default: return .ignored
             }
+            return .handled
         }
         .onChange(of: workspace.filePreview?.id) {
             if let preview = workspace.filePreview { returnFocus = .files(preview.side) }
         }
         .onChange(of: workspace.review?.id) {
-            if let review = workspace.review, returnFocus != .action {
-                returnFocus = review.undo == nil ? .preview(review.preview.plan.mode) : .undo
+            if let review = workspace.review {
+                returnFocus = review.undo == nil ? .action : .undo
             }
         }
         .onChange(of: workspace.deletion?.id) {
@@ -109,6 +113,10 @@ struct ContentView: View {
             .sheet(item: Binding(get: { workspace.filePreview }, set: { _ in workspace.dismissFilePreview() }),
                    onDismiss: restoreFocus) { request in
                 FilePreviewSheet(request: request)
+            }
+            .sheet(item: Binding(get: { workspace.copyPrompt }, set: { _ in workspace.dismissCopyPrompt() }),
+                   onDismiss: restoreFocus) { prompt in
+                CopyPromptView(prompt: prompt)
             }
             .sheet(item: Binding(get: { workspace.folderPrompt }, set: { _ in workspace.dismissFolderPrompt() }),
                    onDismiss: restoreFocus) { prompt in
