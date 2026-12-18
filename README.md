@@ -8,6 +8,7 @@
 </p>
 
 <p align="center">
+  <a href="https://shreeve.github.io/pairsync/">Website</a> ·
   <a href="https://github.com/shreeve/pairsync/releases/latest"><strong>Download for macOS</strong></a> ·
   <a href="#install-and-run">Homebrew</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -15,8 +16,8 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="pairsync.jpg">
-  <img src="Docs/browser-light.png" alt="Four items selected in Studio on the left, ready to preview a sync to Archive on the right.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/site/sync-dark.webp">
+  <img src="docs/site/sync-light.webp" alt="Four items selected in Studio on the left, ready to preview a sync to Archive on the right.">
 </picture>
 
 ## Install and run
@@ -80,8 +81,8 @@ For example, selecting **Artwork** can offer to remove two extra files inside `A
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Docs/preview-dark.png">
-    <img src="Docs/preview-light.png" width="730" alt="Mirror preview from Studio to Archive. Nine changes include deleting Rough sketch.png and Old logo.svg from Artwork.">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/site/delete-extras-dark.webp">
+    <img src="docs/site/delete-extras-light.webp" width="730" alt="Sync preview from Studio to Archive with deletion of extra items enabled. Nine changes include deleting Rough sketch.png and Old logo.svg from Artwork.">
   </picture>
 </p>
 
@@ -103,7 +104,7 @@ PairSync checks the selected names first. With Whisk enabled on a verified cable
 - **SFTP** can use up to four channels for eligible new files of at least 256 MiB when Whisk is unavailable or disabled.
 - **rsync** handles changes to existing files, so it can reuse matching blocks. It also handles local copies, reviewed deletions, Undo, and replacements. Turn off **Accelerate additions over SSH** to use rsync alone.
 
-For a reviewed sync that keeps extras, PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](Docs/whisk-benchmark.md) for measured times.
+For a reviewed sync that keeps extras, PairSync batches additions when there are at least 2,000 new regular files with nonzero total size, a new folder with at least 64 MiB of total additions, or multiple new files of at least 256 MiB each. A single large addition can use Whisk independently. These are starting thresholds. See the [two-Mac benchmark](docs/whisk-benchmark.md) for measured times.
 
 Acceleration requires rsync 3, compatible system Ruby, and a destination on the same volume as private temporary storage. Reviewed batches also require a source that supports APFS clones into temporary storage. The direct path for missing items skips the source clone. Unsupported entries such as sparse files or links leaving a new folder can send the job back to rsync. For a fully allocated large addition on a verified cable, Whisk takes priority even when an archive has a compressible header or padding. When choosing between parallel SFTP and rsync, PairSync favors rsync compression only if all three samples compress well. **Show Log** explains why a transfer used a fallback.
 

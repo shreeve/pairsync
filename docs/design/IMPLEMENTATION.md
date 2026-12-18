@@ -1,10 +1,17 @@
 # PairSync browser
 
-The [light browser](../browser-light.png), [dark browser](../../pairsync.jpg), [mode comparison](../comparison-light.png) and [review](../preview-light.png) show the SwiftUI views. The exported design study can be unpacked here for comparison. It predates the final controls and view sizes.
+These are 2× SwiftUI renders from version 0.13.0, with synthetic Studio and Archive folders.
+
+| State | Light | Dark |
+| --- | --- | --- |
+| Four selected items, including existing names | [Sync](../site/sync-light.webp) | [Sync](../site/sync-dark.webp) |
+| Three new items | [Copy](../site/copy-light.webp) | [Copy](../site/copy-dark.webp) |
+| Seven changes with two extra files kept | [Preview](../site/preview-light.webp) | [Preview](../site/preview-dark.webp) |
+| Nine changes including two deletions | [Delete extras](../site/delete-extras-light.webp) | [Delete extras](../site/delete-extras-dark.webp) |
 
 ## Layout
 
-Keep the two file panes equal. The center of the direction switch sits on their divider. Changing modes, switching direction or holding Option leaves the controls in place. The role labels, Preview arrow and review endpoints all describe the same transfer. The default is Update, left to right.
+The center of the Copy or Sync button sits on the pane divider. The arrows set direction. The receiving pane gains a To label. Both folder names stay in place.
 
 | View size | Row height | Filename | Full rows at 1224 × 760 |
 | --- | ---: | ---: | ---: |
@@ -22,6 +29,4 @@ Keep the last complete folder visible during reads. Block operations on those ro
 
 ## Actions
 
-Choosing Mirror, Update or a direction only changes the selection. The blue button previews. Option changes the label and color, but the click itself must carry the modifier. The named accessibility action offers the same quick transfer. Both paths require a separate whole-folder decision for an empty selection and a review before deletions or type replacements.
-
-The packaged window test checks focus after canceling both a direct preview and a quick Mirror that requires review. It also verifies that the destination stays unchanged after cancellation.
+Copy confirms additions when the selected names are new. Sync opens a review when any selected name exists. Keep extras by default. Opting to delete extras marks the affected rows in red and adds the count to the confirmation. Keep the whole-folder confirmation for an empty selection. Option-click skips routine review, keeps extras, and still requires approval for type replacements.
