@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0 · December 17, 2026
+
+### Choose a direction and check the destination
+
+- Use the arrows at the top of the window to choose the direction. Look for **To** beside the receiving machine. Click the center **Copy** or **Sync** button to start, or hover over it for the full destination path.
+- The file lists have more room. Transfer progress, results, and Undo stay at the bottom.
+- Folder titles use the available space before shortening. **Applications** fits even at the minimum window width.
+- Packaged development builds include **Check for Updates…** so you can move to an official release through Sparkle.
+- For transfers of files 8 GiB or larger over Thunderbolt, update the optional [Whisk app](https://github.com/shreeve/whisk/releases/tag/v0.2.1) to 0.2.1 on the sending Mac.
+
 ## 0.12.2 · December 17, 2026
 
 ### Faster archive transfers and easier SSH connections

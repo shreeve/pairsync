@@ -16,7 +16,7 @@ Omit `--dmg` for an app-only build. With no identity set, the script signs the c
 
 The DMG contains `PairSync.app` and a link to `/Applications`. Local rsync 3 must be installed separately. The app uses your existing SSH configuration.
 
-SwiftPM resolves the pinned [Sparkle](https://sparkle-project.org/documentation/) framework. The packaging script embeds its arm64 runtime and license and signs each nested executable before the app. Builds without `--notarize` omit the public feed so they cannot update themselves to a public build.
+SwiftPM resolves the pinned [Sparkle](https://sparkle-project.org/documentation/) framework. The packaging script embeds its arm64 runtime and license and signs each nested executable before the app. Local apps use the same signed feed and public key as releases. Their displayed version and disk image name end in `-dev`. The internal build number ends in `d1` so **Check for Updates…** offers the corresponding official release. Run the app from a writable folder after copying it out of the disk image.
 
 ## Prepare a release
 

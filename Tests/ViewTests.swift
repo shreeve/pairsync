@@ -91,17 +91,43 @@ final class ViewTests: XCTestCase {
         XCTAssertFalse(SyncMode.update.rsyncFlags.contains("--delete"))
     }
 
-    func testDirectionPickerAndConnectionEditor() async throws {
+    private func clickToolbar(_ window: NSWindow, size: BrowserSize, offset: CGFloat = 0, quick: Bool = false) async throws {
+        let bounds = try XCTUnwrap(window.contentView).bounds
+        let center = NSPoint(x: bounds.midX + offset, y: bounds.height - size.points(54, 62, 72) / 2)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let click = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: center, modifierFlags: quick ? .option : [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+            NSApp.postEvent(click, atStart: true)
+            let event = try XCTUnwrap(NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp],
+                                                      until: nil, inMode: .default, dequeue: true))
+            XCTAssertEqual(event.windowNumber, window.windowNumber)
+            NSApp.sendEvent(event)
+        }
+        try await Task.sleep(for: .milliseconds(80))
+    }
+
+    func testDirectionArrowsAndConnectionEditor() async throws {
         let ws = try await fixtures()
         defer { ws.stop() }
         try await withView(ContentView().environment(ws), size: NSSize(width: 920, height: 520)) { view in
-            let picker = try XCTUnwrap(view.firstControl(NSSegmentedControl.self))
-            XCTAssertEqual(picker.segmentCount, 2)
-            XCTAssertEqual(picker.selectedSegment, 1)
-            for i in [0, 0, 1] {
-                picker.selectedSegment = i
-                XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
-                XCTAssertEqual(ws.direction, i == 0 ? .rightToLeft : .leftToRight)
+            let window = try XCTUnwrap(view.window)
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+            XCTAssertEqual(ws.direction, .leftToRight)
+            for size in BrowserSize.allCases {
+                ws.browserSize = size
+                try await Task.sleep(for: .milliseconds(100))
+                for offset: CGFloat in [-125, -125, 125] {
+                    try await clickToolbar(window, size: size, offset: offset)
+                    XCTAssertEqual(ws.direction, offset < 0 ? .rightToLeft : .leftToRight)
+                    XCTAssertTrue(ws.canPreview)
+                    XCTAssertNil(ws.folderPrompt)
+                    XCTAssertFalse(ws.isWorking)
+                }
             }
             ws.right.beginConnection()
             try await waitFor { view.firstControl(NSTextField.self) != nil }
@@ -109,6 +135,67 @@ final class ViewTests: XCTestCase {
             ws.right.cancelConnect()
             try await waitFor { view.firstControl(NSTextField.self) == nil }
             XCTAssertTrue(ws.canPreview)
+        }
+    }
+
+    func testToolbarIgnoresLongMatchingFolderNames() async throws {
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        @MainActor func toolbar() async throws -> Data {
+            var pixels = Data()
+            try await withView(ContentView().environment(ws), size: NSSize(width: 920, height: 520)) { view in
+                let height = ws.browserSize.points(54, 62, 72)
+                let rect = NSRect(x: 300, y: view.isFlipped ? 0 : view.bounds.height - height, width: 320, height: height)
+                let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+                view.cacheDisplay(in: rect, to: image)
+                pixels = Data(bytes: try XCTUnwrap(image.bitmapData), count: image.bytesPerRow * image.pixelsHigh)
+            }
+            return pixels
+        }
+        let before = try await toolbar()
+        let name = String(repeating: "Camera Masters and Audio ", count: 9) + "December"
+        for pane in [ws.left, ws.right] {
+            let path = pane.path + "/" + name
+            try createFolder(path)
+            pane.open(path)
+        }
+        try await waitFor { ws.canPreview }
+        XCTAssertEqual(ws.left.folderName, name)
+        XCTAssertEqual(ws.right.folderName, name)
+        let after = try await toolbar()
+        XCTAssertEqual(before, after)
+        ws.chooseDirection(.rightToLeft)
+        let reversed = try await toolbar()
+        XCTAssertNotEqual(after, reversed)
+    }
+
+    func testFolderTitleUsesAvailableHeaderWidth() async throws {
+        let ws = try await fixtures()
+        defer { ws.stop() }
+        let path = ws.left.path + "/Applications"
+        try createFolder(path)
+        ws.left.open(path)
+        try await waitFor { ws.canPreview }
+
+        @MainActor func title(width: CGFloat) async throws -> Data {
+            var result = Data()
+            try await withView(ContentView().environment(ws), size: NSSize(width: width, height: 902)) { view in
+                let top = ws.browserSize.points(54, 62, 72)
+                let height = ws.browserSize.points(48, 58, 69)
+                let y = view.isFlipped ? top : view.bounds.height - top - height
+                // Compare the rendered title and chevron, excluding the adaptive toolbar.
+                let rect = NSRect(x: 56, y: y, width: 160, height: height)
+                let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+                view.cacheDisplay(in: rect, to: image)
+                result = Data(bytes: try XCTUnwrap(image.bitmapData), count: image.bytesPerRow * image.pixelsHigh)
+            }
+            return result
+        }
+        for size in BrowserSize.allCases {
+            ws.browserSize = size
+            let wide = try await title(width: 1224)
+            let narrow = try await title(width: 920)
+            XCTAssertEqual(narrow, wide, "Applications should fit at minimum width in \(size.rawValue)")
         }
     }
 
@@ -155,20 +242,7 @@ final class ViewTests: XCTestCase {
                     window.orderBack(nil)
                     defer { window.orderOut(nil) }
                     try await Task.sleep(for: .milliseconds(100))
-                    let center = NSPoint(x: size.width - 120,
-                                         y: ws.browserSize.statusHeight + ws.browserSize.actionHeight / 2)
-                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        let click = try XCTUnwrap(NSEvent.mouseEvent(
-                            with: type, location: center, modifierFlags: quick ? .option : [],
-                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-                        NSApp.postEvent(click, atStart: true)
-                        let event = try XCTUnwrap(NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp],
-                                                                  until: nil, inMode: .default, dequeue: true))
-                        XCTAssertEqual(event.windowNumber, window.windowNumber)
-                        NSApp.sendEvent(event)
-                    }
-                    try await Task.sleep(for: .milliseconds(80))
+                    try await clickToolbar(window, size: ws.browserSize, quick: quick)
                     let prompt = try XCTUnwrap(ws.folderPrompt)
                     XCTAssertEqual(prompt.intent, quick ? .syncNow : .preview)
                     XCTAssertEqual(prompt.plan.direction, direction)

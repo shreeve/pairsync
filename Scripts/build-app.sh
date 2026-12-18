@@ -43,6 +43,7 @@ notarize_archive() {
 cd "$(dirname "$0")/.."
 plutil -lint Resources/Info.plist
 version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
+if ! $notarize; then version="$version-dev"; fi
 echo "Building PairSync $version for Apple Silicon"
 swift build -c release --arch arm64 -Xswiftc -warnings-as-errors \
     -Xlinker -rpath -Xlinker '@executable_path/../Frameworks'
@@ -71,8 +72,10 @@ cp "$bin/PairSync" "$app/Contents/MacOS/"
 cp Resources/Info.plist "$app/Contents/"
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
 if ! $notarize; then
-    # A development build must never replace itself with a public release.
-    plutil -remove SUFeedURL "$app/Contents/Info.plist"
+    # Sparkle sorts 16d1 before 16, but ignores a hyphenated suffix.
+    build=$(plutil -extract CFBundleVersion raw Resources/Info.plist)
+    plutil -replace CFBundleVersion -string "${build}d1" "$app/Contents/Info.plist"
+    plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 fi
 
 # Embed only the Apple silicon runtime. PairSync runs outside the App Sandbox

@@ -54,7 +54,7 @@ When you open a folder, the previous list stays visible until the new one is rea
 ## Choose what to copy
 
 1. Open folders with a double-click, the breadcrumbs or the folder picker. Both panes start at your home folder. Double-click a file to inspect it with **Quick Look**.
-2. Set **→** or **←** at the bottom of the window. Each header stays with its machine and folder. The arrow points to the receiving folder. Check items on the side you’re copying from, then confirm **From** and **To** before proceeding.
+2. Click **←** or **→** beside the center button in the top toolbar. The arrows only set direction. Look for **To** beside the receiving machine. Hover over the center button for the full destination path.
 3. Click to check or uncheck an item. **Shift-click** selects a range. **⌘-click** toggles another item and **⇧⌘-click** adds a separate range. **All** selects visible entries. A checked folder includes its hidden contents.
 4. Click **Copy** for new items or **Sync** when any name already exists at the destination. The button changes automatically. With nothing checked, PairSync asks before using the entire folder, including hidden items. **Cancel** is the default.
 5. After a verified sync, PairSync clears the source checks. To keep them, enable **Settings → Sync → Keep source items selected after a successful sync**. A cancelled or partial sync leaves them in place.
@@ -99,7 +99,7 @@ PairSync uses rsync archive mode for ordinary copies and recovery. It copies sel
 
 PairSync checks the selected names first. With Whisk enabled on a verified cable, Copy and Quick Sync stream eligible missing items together without a recursive dry run. For a mixed Quick Sync, rsync compares the other selected names in parallel. PairSync verifies the private copy by checksum and uses the resulting paths for Undo before publishing the new items. The byte counter starts without a total because the stream discovers the files as it goes. The **Thunderbolt** label shows which connection is active. During a copy, the badge beside the progress bar identifies the engine moving data. The completed transfer and **Show Log** record which engines contributed.
 
-- **Whisk** can send thousands of new files and folders in one encrypted stream. Enable both **Settings → Sync → Accelerate additions over SSH** and **Use Whisk on Thunderbolt**. The second option is off by default. Install [Whisk 0.2.0](https://github.com/shreeve/whisk/releases/tag/v0.2.0) in Applications with `brew install --cask shreeve/tap/whisk`. Whisk uses the verified Thunderbolt login for setup and may install its helper at `~/.local/bin/whisk` on the peer.
+- **Whisk** can send thousands of new files and folders in one encrypted stream. Enable both **Settings → Sync → Accelerate additions over SSH** and **Use Whisk on Thunderbolt**. The second option is off by default. Install [Whisk 0.2.1](https://github.com/shreeve/whisk/releases/tag/v0.2.1) in Applications with `brew install --cask shreeve/tap/whisk`. Whisk uses the verified Thunderbolt login for setup and may install its helper at `~/.local/bin/whisk` on the peer.
 - **SFTP** can use up to four channels for eligible new files of at least 256 MiB when Whisk is unavailable or disabled.
 - **rsync** handles changes to existing files, so it can reuse matching blocks. It also handles local copies, reviewed deletions, Undo, and replacements. Turn off **Accelerate additions over SSH** to use rsync alone.
 
@@ -187,7 +187,7 @@ Build from the repository root with Swift 6 and the macOS 27 SDK installed.
 open dist/PairSync.app
 ```
 
-Use `swift run PairSync` for development. See [LAUNCH.md](LAUNCH.md) for disk images, signing and release checks.
+The development app includes **PairSync → Check for Updates…**. A bare `swift run PairSync` executable has no app bundle for Sparkle to replace. See [LAUNCH.md](LAUNCH.md) for disk images, signing and release checks.
 
 ## Test
 

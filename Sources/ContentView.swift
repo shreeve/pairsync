@@ -36,8 +36,6 @@ struct ContentView: View {
                 TransferBar()
             } else if let result = workspace.transferResult {
                 TransferResultBar(result: result, focus: $focus)
-            } else {
-                SyncControls(focus: $focus)
             }
             statusBar
             if workspace.log.isVisible {

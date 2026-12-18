@@ -32,6 +32,7 @@ struct WindowHeader: View {
         .frame(height: size.points(54, 62, 72))
         .background { ChromeBar().gesture(WindowDragGesture()) }
         .overlay(alignment: .bottom) { Hairline() }
+        .overlay { SyncControls(focus: focus) }
         .disabled(workspace.locked)
     }
 

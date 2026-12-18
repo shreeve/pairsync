@@ -51,12 +51,20 @@ struct FileBrowserPane: View {
 
     private var header: some View {
         GeometryReader { bounds in
-            HStack(spacing: 12) {
-                FileIcon(size: size.points(32, 38, 44)).frame(width: size.points(30, 34, 40))
+            HStack(spacing: 8) {
+                Group {
+                    if pane.showsLoadingIndicator {
+                        ProgressView().controlSize(.small)
+                            .accessibilityLabel("Opening \(pane.endpoint.folderName)")
+                    } else {
+                        FileIcon(size: size.points(32, 38, 44))
+                    }
+                }
+                .frame(width: size.points(30, 34, 40))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(endpoint.machine.displayPath)
+                    Text(isSource ? endpoint.machine.displayPath : "To · \(endpoint.machine.displayPath)")
                         .font(.system(size: size.points(11, 11, 12), weight: .semibold))
-                        .foregroundStyle(endpoint.host == nil ? Ink.secondary : Ink.link)
+                        .foregroundStyle(isSource ? Ink.secondary : Ink.link)
                         .lineLimit(1).truncationMode(.middle)
                         .help(endpoint.machine.displayPath)
                         .accessibilityIdentifier(side.identifier("machine"))
@@ -81,14 +89,7 @@ struct FileBrowserPane: View {
                     .accessibilityLabel(endpoint.label.displayPath)
                     .accessibilityIdentifier(side.identifier("host"))
                 }
-                Spacer(minLength: 0)
-                ZStack {
-                    if pane.showsLoadingIndicator {
-                        ProgressView().controlSize(.small)
-                            .accessibilityLabel("Opening \(pane.endpoint.folderName)")
-                    }
-                }
-                .frame(width: 16, height: 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 navigation(compact: bounds.size.width < 515)
             }
             .padding(.horizontal, 24)

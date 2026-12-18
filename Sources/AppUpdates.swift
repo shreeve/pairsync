@@ -1,7 +1,7 @@
 import Observation
 import Sparkle
 
-/// One updater for the window's lifetime. Only distribution builds carry a feed.
+/// One updater for the window's lifetime. Packaged apps carry the feed, including development builds.
 @MainActor @Observable
 final class AppUpdates: NSObject, SPUUpdaterDelegate {
     private weak var workspace: Workspace?

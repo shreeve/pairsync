@@ -252,7 +252,7 @@ struct Fixture {
             }
         }
         try require(ui.main?.find("undo") == nil, "Recovery is not isolated")
-        if ui.process.bundleURL.flatMap({ Bundle(url: $0) })?.object(forInfoDictionaryKey: "SUFeedURL") != nil, !large {
+        if !large {
             try ui.measure("Update menu and automatic checks") {
                 func updateCommand() -> AXUIElement? {
                     guard let bar = ui.app.attribute(kAXMenuBarAttribute),
@@ -278,8 +278,6 @@ struct Fixture {
                 try ui.key(kVK_Return)
                 try wait("closing Settings") { ui.main?.find("settings.automaticChecks") == nil }
             }
-        }
-        if !large {
             _ = try ui.element("chooseDestination")
             try ui.measure("Settings tabs and Escape") {
                 try ui.element("settings").press()
@@ -432,20 +430,24 @@ struct Fixture {
             // Review the whole folder to include an optional deletion.
             try ui.key(kVK_ANSI_N, commandShift)
             try wait("deselecting all") { ui.main?.find("left.selected") == nil }
-            func checkMachineNames() throws {
+            func checkMachineNames(receiving: String) throws {
                 _ = try ui.element("left.machine", containing: peer?.name ?? "This Mac")
                 _ = try ui.element("right.machine", containing: "This Mac")
+                _ = try ui.element(receiving + ".machine", containing: "To · ")
+                let sending = receiving == "left" ? "right" : "left"
+                let label = try ui.element(sending + ".machine")
+                try require(!label.text.contains("To · "), "Both panes marked as receiving")
             }
-            try checkMachineNames()
+            try checkMachineNames(receiving: "right")
             try ui.element("arrow.left").press()
-            _ = try ui.element("directionLabel", containing: "Right to left")
+            _ = try ui.element("arrow.left", containing: "Right to left")
             _ = try ui.element("sync.preview", containing: "Right to left")
             _ = try ui.element("right.pane", containing: "source")
-            try checkMachineNames()
+            try checkMachineNames(receiving: "left")
             try ui.element("arrow.right").press()
-            _ = try ui.element("directionLabel", containing: "Left to right")
+            _ = try ui.element("arrow.right", containing: "Left to right")
             _ = try ui.element("sync.preview", containing: "Left to right")
-            try checkMachineNames()
+            try checkMachineNames(receiving: "right")
 
             try ui.measure("Whole-folder prompt and safe default") {
                 try ui.key(kVK_ANSI_S, commandShift)
